@@ -1,0 +1,9 @@
+package ibam.miage.demo.domain;
+
+public enum ThemeStatus {
+    SOUMIS,
+    REJETE_CHEF,
+    VALIDE_CHEF,
+    REJETE_DA,
+    VALIDE_DA
+}

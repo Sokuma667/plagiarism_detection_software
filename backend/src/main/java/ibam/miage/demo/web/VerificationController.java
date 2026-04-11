@@ -1,0 +1,98 @@
+package ibam.miage.demo.web;
+
+import ibam.miage.demo.domain.*;
+import ibam.miage.demo.repository.*;
+import ibam.miage.demo.web.dto.CreateVerificationRequest;
+import ibam.miage.demo.service.DocumentComparisonService;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.util.List;
+import java.util.stream.Collectors;
+
+@RestController
+@RequestMapping("/api/verifications")
+public class VerificationController {
+
+    private final VerificationRepository verificationRepository;
+    private final EtudiantRepository etudiantRepository;
+    private final DocumentRepository documentRepository;
+    private final ThemeRepository themeRepository;
+    private final DocumentComparisonService documentComparisonService;
+
+    public VerificationController(VerificationRepository verificationRepository,
+                                  EtudiantRepository etudiantRepository,
+                                  DocumentRepository documentRepository,
+                                  ThemeRepository themeRepository,
+                                  DocumentComparisonService documentComparisonService) {
+        this.verificationRepository = verificationRepository;
+        this.etudiantRepository = etudiantRepository;
+        this.documentRepository = documentRepository;
+        this.themeRepository = themeRepository;
+        this.documentComparisonService = documentComparisonService;
+    }
+
+    @PostMapping
+    @ResponseStatus(HttpStatus.CREATED)
+    public Verification lancerVerification(@RequestBody CreateVerificationRequest request) {
+        if (request.etudiantId() == null || request.typeAnalyse() == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "etudiantId et typeAnalyse sont obligatoires");
+        }
+        Etudiant etudiant = etudiantRepository.findById(request.etudiantId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "etudiant introuvable"));
+
+        Verification verification = new Verification();
+        verification.setEtudiant(etudiant);
+        verification.setTypeAnalyse(request.typeAnalyse());
+        verification.setScorePlagiatIA(0.0);
+        verification.setScorePlagiatInternet(0.0);
+
+        double scoreLocal = 0.0;
+
+        if (request.typeAnalyse() == VerificationType.DOCUMENT) {
+            if (request.documentId() == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "documentId est obligatoire pour un document");
+            }
+            Document document = documentRepository.findById(request.documentId())
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "document introuvable"));
+            verification.setDocument(document);
+
+            // Calcul du véritable score de similarité (Jaccard sur n-grammes)
+            List<Document> validDocs = documentRepository.findAll().stream()
+                    .filter(Document::isValidePourComparaison)
+                    .filter(d -> !d.getId().equals(document.getId()))
+                    .collect(Collectors.toList());
+            scoreLocal = documentComparisonService.calculerScoreLocal(document.getContenuBrut(), validDocs);
+
+        } else if (request.typeAnalyse() == VerificationType.THEME) {
+            if (request.themeId() == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "themeId est obligatoire pour un theme");
+            }
+            Theme theme = themeRepository.findById(request.themeId())
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "theme introuvable"));
+            verification.setTheme(theme);
+        }
+
+        verification.setScorePlagiatLocal(scoreLocal);
+
+        Rapport rapport = new Rapport();
+        rapport.setListesSources("[]");
+        rapport.setPartiesConcernees("[]");
+        rapport.setVerification(verification);
+        verification.setRapport(rapport);
+
+        return verificationRepository.save(verification);
+    }
+
+    @GetMapping
+    public List<Verification> listerVerifications() {
+        return verificationRepository.findAll();
+    }
+
+    @GetMapping("/{id}")
+    public Verification getVerification(@PathVariable Long id) {
+        return verificationRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "verification introuvable"));
+    }
+}

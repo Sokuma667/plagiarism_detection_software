@@ -1,0 +1,976 @@
+import { useEffect, useMemo, useState, useRef } from 'react'
+import * as pdfjsLib from 'pdfjs-dist'
+import mammoth from 'mammoth'
+import { jsPDF } from 'jspdf'
+import {
+  UploadCloud,
+  FileText,
+  CheckCircle,
+  XCircle,
+  LogOut,
+  LayoutDashboard,
+  ShieldCheck,
+  FileCheck,
+  User,
+  AlertCircle,
+  FileDown
+} from 'lucide-react'
+import './index.css'
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.mjs', import.meta.url).toString()
+
+const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8080'
+
+function App() {
+  const [etudiantForm, setEtudiantForm] = useState({
+    nom: '', prenom: '', dateNaissance: '', email: '', motDePasse: '', ine: '', filiere: 'MIAGE', niveau: 'MASTER',
+  })
+  const [loginForm, setLoginForm] = useState({ email: '', motDePasse: '' })
+  const [isRegistering, setIsRegistering] = useState(false)
+  
+  const [themeForm, setThemeForm] = useState({ intitule: '' })
+  
+  const [documentForm, setDocumentForm] = useState({ titre: '', contenuBrut: '' })
+  const [selectedFile, setSelectedFile] = useState(null)
+  const [isExtracting, setIsExtracting] = useState(false)
+  
+  const [verificationForm, setVerificationForm] = useState({ typeAnalyse: 'DOCUMENT', themeName: '' })
+  const [veriSelectedFile, setVeriSelectedFile] = useState(null)
+  const [veriExtractedText, setVeriExtractedText] = useState('')
+  const [isVeriExtracting, setIsVeriExtracting] = useState(false)
+  
+  const [token, setToken] = useState(null)
+  const [currentStudent, setCurrentStudent] = useState(null)
+  const [currentChef, setCurrentChef] = useState(null)
+  const [currentDA, setCurrentDA] = useState(null)
+  
+  const [chefThemes, setChefThemes] = useState([])
+  const [chefDocuments, setChefDocuments] = useState([])
+  const [daThemes, setDaThemes] = useState([])
+  const [daDocuments, setDaDocuments] = useState([])
+  const [studentThemes, setStudentThemes] = useState([])
+  const [studentDocuments, setStudentDocuments] = useState([])
+  const [log, setLog] = useState([])
+  const [verificationModal, setVerificationModal] = useState({ open: false, loading: false, data: null })
+  const [decisionModal, setDecisionModal] = useState({ open: false, endpoint: '', action: '', validateurId: null, refreshFn: null, decisionText: 'Approuvé', description: '' })
+  const [submissionDetail, setSubmissionDetail] = useState(null)
+  const [activeTab, setActiveTab] = useState('en_attente')
+
+  const fileInputRef = useRef(null)
+  const veriFileInputRef = useRef(null)
+
+  useEffect(() => {
+    const rawUser = localStorage.getItem('plagiat_user')
+    const rawToken = localStorage.getItem('plagiat_token')
+    if (rawUser && rawToken) {
+      try {
+        applyAuth(JSON.parse(rawUser), rawToken)
+      } catch {
+        clearRoles()
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (currentChef) refreshChefWorkspace()
+  }, [currentChef])
+
+  useEffect(() => {
+    if (currentDA) refreshDaWorkspace()
+  }, [currentDA])
+
+  useEffect(() => {
+    if (currentStudent) refreshStudentWorkspace()
+  }, [currentStudent])
+
+  const pushLog = (message, title = 'Notification', type = 'success') => {
+    const id = crypto.randomUUID()
+    setLog((prev) => [...prev, { id, title, message, type }])
+    setTimeout(() => setLog((prev) => prev.filter((item) => item.id !== id)), 4000)
+  }
+
+  const authHeaders = () => (token ? { Authorization: `Bearer ${token}` } : {})
+
+  const loadList = async (path) => {
+    const response = await fetch(`${API_URL}${path}`, { headers: authHeaders() })
+    if (response.status === 401) { clearRoles(); return [] }
+    return response.ok ? response.json() : []
+  }
+
+  const validateEtudiant = async () => {
+    if (!etudiantForm.email || !etudiantForm.ine) return 'Email et INE obligatoires.'
+    const params = new URLSearchParams({ email: etudiantForm.email, ine: etudiantForm.ine })
+    const response = await fetch(`${API_URL}/api/auth/etudiants/check?${params.toString()}`)
+    if (!response.ok) return null
+    const data = await response.json()
+    if (data.emailUsed) return 'Email déjà utilisé.'
+    if (data.ineUsed) return 'INE déjà utilisé.'
+    return null
+  }
+
+  const handleSubmit = async (path, payload, label, precheck, withAuth = true) => {
+    try {
+      if (precheck) {
+        const message = typeof precheck === 'function' ? await precheck() : precheck
+        if (message) {
+          pushLog(message, 'Erreur de validation', 'error')
+          return null
+        }
+      }
+      const response = await fetch(`${API_URL}${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(withAuth ? authHeaders() : {}) },
+        body: JSON.stringify(payload),
+      })
+      if (response.status === 401) {
+        clearRoles()
+        pushLog('Session expirée. Veuillez vous reconnecter.', 'Session terminée', 'error')
+        return null
+      }
+      const data = await response.json().catch(() => null)
+      if (!response.ok) {
+        throw new Error(data?.message || data?.error || `Erreur ${response.status}`)
+      }
+      return data
+    } catch (error) {
+      pushLog(error.message, 'Opération échouée', 'error')
+      return null
+    }
+  }
+
+  const clearRoles = () => {
+    localStorage.removeItem('plagiat_user')
+    localStorage.removeItem('plagiat_token')
+    setToken(null); setCurrentStudent(null); setCurrentChef(null); setCurrentDA(null)
+    setChefThemes([]); setChefDocuments([]); setDaThemes([]); setDaDocuments([])
+  }
+
+  const applyAuth = (user, newToken) => {
+    clearRoles()
+    localStorage.setItem('plagiat_user', JSON.stringify(user))
+    localStorage.setItem('plagiat_token', newToken)
+    setToken(newToken)
+    if (user.role === 'ETUDIANT') setCurrentStudent(user)
+    else if (user.role === 'CHEF_DPT') setCurrentChef(user)
+    else if (user.role === 'DIRECTEUR_ADJOINT') setCurrentDA(user)
+  }
+
+  const handleRegister = async (event) => {
+    event.preventDefault()
+    const errorMsg = await validateEtudiant()
+    if (errorMsg) { pushLog(errorMsg, 'Erreur Inscription', 'error'); return }
+    const created = await handleSubmit('/api/auth/register-etudiant', etudiantForm, 'Inscription', null, false)
+    if (created) {
+      pushLog('Compte créé avec succès !', 'Bienvenue')
+      const { token: newToken, ...user } = created
+      applyAuth(user, newToken)
+    }
+  }
+
+  const handleLogin = async (event) => {
+    event.preventDefault()
+    if (!loginForm.email || !loginForm.motDePasse) { pushLog('Email et mot de passe requis', 'Erreur', 'error'); return }
+    const response = await handleSubmit('/api/auth/login', loginForm, 'Connexion', null, false)
+    if (response) {
+      pushLog('Connecté avec succès', 'Succès')
+      const { token: newToken, ...user } = response
+      applyAuth(user, newToken)
+    }
+  }
+
+  const refreshChefWorkspace = async () => {
+    if (!currentChef) return
+    const [themes, documents] = await Promise.all([
+      loadList(`/api/chef-dpt/${currentChef.id}/themes`),
+      loadList(`/api/chef-dpt/${currentChef.id}/documents`)
+    ])
+    setChefThemes(themes); setChefDocuments(documents)
+  }
+
+  const refreshDaWorkspace = async () => {
+    if (!currentDA) return
+    const [themes, documents] = await Promise.all([
+      loadList(`/api/da/${currentDA.id}/themes`),
+      loadList(`/api/da/${currentDA.id}/documents`)
+    ])
+    setDaThemes(themes); setDaDocuments(documents)
+  }
+
+  const refreshStudentWorkspace = async () => {
+    if (!currentStudent) return
+    const [allThemes, allDocs] = await Promise.all([
+      loadList(`/api/themes`),
+      loadList(`/api/documents`)
+    ])
+    setStudentThemes(allThemes.filter(t => t.etudiant && t.etudiant.id === currentStudent.id))
+    setStudentDocuments(allDocs.filter(d => d.etudiant && d.etudiant.id === currentStudent.id))
+  }
+
+  const handleDecision = (endpoint, action, validateurId, refreshFn) => {
+    let defaultDecision = action.includes('valider') || action.includes('approuver') ? 'Approuvé' : 'Rejeté'
+    setDecisionModal({ open: true, endpoint, action, validateurId, refreshFn, decisionText: defaultDecision, description: '' })
+  }
+
+  const submitDecision = async (e) => {
+    e.preventDefault()
+    const { endpoint, action, validateurId, refreshFn, decisionText, description } = decisionModal
+    
+    const dateStr = new Date().toLocaleDateString('fr-FR', { day: '2-digit', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+    const rapport = `RAPPORT D'ÉVALUATION OFFICIEL\nDate : ${dateStr}\nDécision : ${decisionText.toUpperCase()}\n\nCommentaires de vérification :\n${description || "Aucun commentaire supplémentaire"}`
+
+    const res = await handleSubmit(`${endpoint}/${action}`, { validateurId, rapport }, 'Décision')
+    if (res) {
+      pushLog(`Le statut a été mis à jour avec succès.`, 'Décision enregistrée')
+      setDecisionModal({ open: false })
+      await refreshFn()
+    }
+  }
+
+  const handlePlagiarismCheck = async (typeAnalyse, etudiantId, documentId, themeId) => {
+    setVerificationModal({ open: true, loading: true, data: null })
+    const payload = { typeAnalyse, etudiantId, documentId, themeId }
+    try {
+      const response = await fetch(`${API_URL}/api/verifications`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify(payload)
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.message || 'Erreur')
+      setVerificationModal({ open: true, loading: false, data: data })
+      pushLog('Vérification terminée.', 'Succès')
+    } catch (e) {
+      setVerificationModal({ open: false, loading: false, data: null })
+      pushLog(e.message, 'Erreur Vérification', 'error')
+    }
+  }
+
+  const handleDownloadDocument = (doc) => {
+    if (!doc.contenuBrut) return pushLog('Aucun contenu texte disponible pour ce document.', 'Erreur', 'error')
+    
+    try {
+      const docPdf = new jsPDF()
+      const margin = 15
+      const pageWidth = docPdf.internal.pageSize.getWidth()
+      const maxLineWidth = pageWidth - margin * 2
+      
+      docPdf.setFontSize(16)
+      docPdf.text(doc.titre || 'Extrait Document', margin, margin + 10)
+      
+      docPdf.setFontSize(11)
+      const textLines = docPdf.splitTextToSize(doc.contenuBrut, maxLineWidth)
+      
+      let cursorY = margin + 25
+      const pageHeight = docPdf.internal.pageSize.getHeight()
+      
+      for (let i = 0; i < textLines.length; i++) {
+        if (cursorY > pageHeight - margin) {
+          docPdf.addPage()
+          cursorY = margin + 10
+        }
+        docPdf.text(textLines[i], margin, cursorY)
+        cursorY += 6
+      }
+
+      docPdf.save(`${doc.titre || 'document'}.pdf`)
+      pushLog('Document converti et téléchargé en PDF.', 'Succès')
+    } catch (e) {
+      pushLog('Erreur de génération PDF.', 'Erreur', 'error')
+    }
+  }
+
+  // ==== Document Extraction Logic ====
+  const handleFileChange = async (event, setFileDest, setExtracting, setOutput) => {
+    const file = event.target.files[0]
+    if (!file) return
+    
+    setFileDest(file)
+    setExtracting(true)
+    
+    try {
+      const ext = file.name.split('.').pop().toLowerCase()
+      let texteExtrait = ''
+      
+      if (ext === 'txt' || ext === 'md') {
+        texteExtrait = await new Promise((resolve, reject) => {
+          const reader = new FileReader()
+          reader.onload = (e) => resolve(e.target.result)
+          reader.onerror = reject
+          reader.readAsText(file)
+        })
+      } else if (ext === 'pdf') {
+        const arrayBuffer = await file.arrayBuffer()
+        const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise
+        for (let i = 1; i <= pdf.numPages; i++) {
+          const page = await pdf.getPage(i)
+          const textContent = await page.getTextContent()
+          texteExtrait += textContent.items.map(item => item.str).join(' ') + '\n'
+        }
+      } else if (ext === 'docx') {
+        const arrayBuffer = await file.arrayBuffer()
+        const result = await mammoth.extractRawText({ arrayBuffer })
+        texteExtrait = result.value
+      } else {
+        throw new Error('Format de fichier non pris en charge.')
+      }
+
+      setOutput(texteExtrait.trim())
+      pushLog(`Texte extrait avec succès (${texteExtrait.length} caractères)`, 'Fichier Analysé')
+    } catch (e) {
+      setFileDest(null)
+      pushLog(e.message || 'Erreur de lecture du fichier', 'Erreur Fichier', 'error')
+    } finally {
+      setExtracting(false)
+    }
+  }
+
+  // ==== Submissions with Automatic student ID Injection ====
+  const submitTheme = async (e) => {
+    e.preventDefault()
+    if (!themeForm.intitule) return pushLog('Intitulé obligatoire', 'Erreur', 'error')
+    const payload = { intitule: themeForm.intitule, etudiantId: currentStudent.id }
+    const success = await handleSubmit('/api/themes', payload, 'Thème')
+    if (success) {
+      pushLog(`Thème "${success.intitule}" soumis !`, 'Succès')
+      setThemeForm({ intitule: '' })
+      refreshStudentWorkspace()
+    }
+  }
+
+  const submitDocument = async (e) => {
+    e.preventDefault()
+    if (!documentForm.titre || !documentForm.contenuBrut) return pushLog('Titre et document obligatoires', 'Erreur', 'error')
+    const payload = { ...documentForm, etudiantId: currentStudent.id }
+    const success = await handleSubmit('/api/documents', payload, 'Document')
+    if (success) {
+      pushLog(`Le document "${success.titre}" a été soumis.`, 'Succès')
+      setDocumentForm({ titre: '', contenuBrut: '' })
+      setSelectedFile(null)
+      if (fileInputRef.current) fileInputRef.current.value = ''
+      refreshStudentWorkspace()
+    }
+  }
+
+  const submitVerification = async (e) => {
+    e.preventDefault()
+    let finalDocumentId = null;
+    let finalThemeId = null;
+
+    if (verificationForm.typeAnalyse === 'DOCUMENT') {
+      if (!veriExtractedText || !veriSelectedFile) return pushLog('Veuillez uploader un document à vérifier', 'Erreur', 'error')
+      const docPayload = { titre: veriSelectedFile.name, contenuBrut: veriExtractedText, etudiantId: currentStudent.id }
+      const docRes = await handleSubmit('/api/documents', docPayload, 'Création Document', null, true)
+      if (!docRes || !docRes.id) return pushLog('Erreur création document', 'Erreur', 'error')
+      finalDocumentId = docRes.id
+    } else {
+      if (!verificationForm.themeName) return pushLog('Veuillez renseigner le thème à vérifier', 'Erreur', 'error')
+      const themePayload = { intitule: verificationForm.themeName, etudiantId: currentStudent.id }
+      const themeRes = await handleSubmit('/api/themes', themePayload, 'Création Thème', null, true)
+      if (!themeRes || !themeRes.id) return pushLog('Erreur création thème', 'Erreur', 'error')
+      finalThemeId = themeRes.id
+    }
+    
+    const payload = { 
+      typeAnalyse: verificationForm.typeAnalyse, 
+      etudiantId: currentStudent.id,
+      documentId: finalDocumentId,
+      themeId: finalThemeId
+    }
+    const success = await handleSubmit('/api/verifications', payload, 'Vérification')
+    if (success) {
+      pushLog('Analyse de plagiat lancée.', 'Vérification Complète')
+      setVeriSelectedFile(null)
+      setVeriExtractedText('')
+      setVerificationForm({...verificationForm, themeName: ''})
+      if (veriFileInputRef.current) veriFileInputRef.current.value = ''
+      setVerificationModal({ open: true, loading: false, data: success })
+    }
+  }
+
+  // ==== Views ====
+  if (!currentStudent && !currentChef && !currentDA) {
+    return (
+      <div className="auth-container">
+        <div className="auth-hero">
+          <h1>Plateforme de Détection de Plagiat Universitaire</h1>
+          <p>Un espace de travail moderne, intuitif et sécurisé conçu pour la fluidité des correspondances entre étudiants, chefs de département et directeurs adjoints.</p>
+        </div>
+        <div className="auth-form-wrapper">
+          {isRegistering ? (
+            <>
+              <h2>Inscription Étudiant</h2>
+              <p className="subtitle">Rejoignez la plateforme pour soumettre vos documents.</p>
+              <form onSubmit={handleRegister}>
+                <div className="form-group">
+                  <div style={{display:'flex', gap:'12px'}}>
+                    <div style={{flex:1}}><label>Nom</label><input required value={etudiantForm.nom} onChange={e => setEtudiantForm({...etudiantForm, nom: e.target.value})} /></div>
+                    <div style={{flex:1}}><label>Prénom</label><input required value={etudiantForm.prenom} onChange={e => setEtudiantForm({...etudiantForm, prenom: e.target.value})} /></div>
+                  </div>
+                  <label>Date de Naissance (YYYY-MM-DD)</label>
+                  <input required value={etudiantForm.dateNaissance} onChange={e => setEtudiantForm({...etudiantForm, dateNaissance: e.target.value})} />
+                  <label>Email Universitaire</label>
+                  <input required type="email" value={etudiantForm.email} onChange={e => setEtudiantForm({...etudiantForm, email: e.target.value})} />
+                  <label>Mot de passe</label>
+                  <input required type="password" value={etudiantForm.motDePasse} onChange={e => setEtudiantForm({...etudiantForm, motDePasse: e.target.value})} />
+                  <label>Numéro INE</label>
+                  <input required value={etudiantForm.ine} onChange={e => setEtudiantForm({...etudiantForm, ine: e.target.value})} />
+                  <div style={{display:'flex', gap:'12px'}}>
+                    <div style={{flex:1}}><label>Filière</label>
+                      <select value={etudiantForm.filiere} onChange={e => setEtudiantForm({...etudiantForm, filiere: e.target.value})}>
+                        <option value="MIAGE">MIAGE</option><option value="ADB">ADB</option>
+                        <option value="ABF">ABF</option><option value="MID">MID</option><option value="CCA">CCA</option>
+                      </select>
+                    </div>
+                    <div style={{flex:1}}><label>Niveau</label>
+                      <select value={etudiantForm.niveau} onChange={e => setEtudiantForm({...etudiantForm, niveau: e.target.value})}>
+                        <option value="LICENCE">Licence</option><option value="MASTER">Master</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+                <button type="submit" className="btn-primary">Créer mon compte</button>
+              </form>
+              <button className="btn-link" onClick={() => setIsRegistering(false)}>Déjà inscrit ? Connectez-vous ici</button>
+            </>
+          ) : (
+            <>
+              <h2>Bienvenue</h2>
+              <p className="subtitle">Connectez-vous à votre espace personnel.</p>
+              <form onSubmit={handleLogin}>
+                <div className="form-group">
+                  <label>Email</label>
+                  <input required type="email" value={loginForm.email} onChange={e => setLoginForm({...loginForm, email: e.target.value})} />
+                  <label>Mot de passe</label>
+                  <input required type="password" value={loginForm.motDePasse} onChange={e => setLoginForm({...loginForm, motDePasse: e.target.value})} />
+                </div>
+                <button type="submit" className="btn-primary">Se Connecter</button>
+              </form>
+              <button className="btn-link" onClick={() => setIsRegistering(true)}>Je suis étudiant(e) et n'ai pas de compte</button>
+            </>
+          )}
+        </div>
+        
+        {/* Auth Toasts */}
+        <div className="toast-container">
+          {log.map(item => (
+            <div key={item.id} className={`toast ${item.type}`}>
+              <div className="toast-body">
+                <div className="toast-icon-wrap">
+                  {item.type === 'error' ? <AlertCircle size={18}/> : <CheckCircle size={18}/>}
+                </div>
+                <div className="toast-content">
+                  <span className="toast-title">{item.title}</span>
+                  <span className="toast-msg">{item.message}</span>
+                </div>
+              </div>
+              <div className="toast-progress"><div className="toast-progress-bar"/></div>
+            </div>
+          ))}
+        </div>
+      </div>
+    )
+  }
+
+  // Generic render for active user details
+  const activeUser = currentStudent || currentChef || currentDA;
+  const roleDisplay = currentStudent ? 'Étudiant' : currentChef ? 'Chef de Dept' : 'Directeur Adjoint';
+
+  return (
+    <div className="dashboard-layout">
+      <aside className="sidebar">
+        <div className="sidebar-header">
+          <ShieldCheck size={28} />
+          <span>Antiplagiat</span>
+        </div>
+        <div className="sidebar-section">
+          <div className={`sidebar-item ${activeTab === 'en_attente' ? 'active' : ''}`} onClick={() => setActiveTab('en_attente')} style={{ cursor: 'pointer' }}>
+            <LayoutDashboard size={18} /> Tableau de bord
+          </div>
+          {(currentChef || currentDA) && (
+            <div className={`sidebar-item ${activeTab === 'historique' ? 'active' : ''}`} onClick={() => setActiveTab('historique')} style={{ cursor: 'pointer' }}>
+              <FileText size={18} /> Historique
+            </div>
+          )}
+        </div>
+        <div className="sidebar-footer">
+          <div className="user-profile">
+            <div className="avatar"><User size={20} /></div>
+            <div className="user-info">
+              <p>{activeUser.prenom} {activeUser.nom}</p>
+              <span>{roleDisplay}</span>
+            </div>
+          </div>
+          <button className="logout-btn" onClick={clearRoles}>
+            <LogOut size={16} /> Déconnexion
+          </button>
+        </div>
+      </aside>
+
+      <main className="main-content">
+        <div className="page-header">
+          <h1>Espace {roleDisplay}</h1>
+          <p>{currentStudent ? "Gérez vos soumissions et consultez vos vérifications." : "Supervisez et validez les soumissions des étudiants."}</p>
+        </div>
+
+        {currentStudent && (
+          <>
+          <div className="grid-cards">
+            <div className="glass-card">
+              <h3><FileText size={20} className="text-primary"/> Proposer un Web/Thème</h3>
+              <form onSubmit={submitTheme}>
+                <div className="form-group">
+                  <label>Intitulé du Thème</label>
+                  <input placeholder="Saisissez votre sujet..." value={themeForm.intitule} onChange={e => setThemeForm({ intitule: e.target.value })} />
+                </div>
+                <button type="submit" className="btn-primary">Proposer au département</button>
+              </form>
+            </div>
+
+            <div className="glass-card">
+              <h3><UploadCloud size={20} className="text-primary"/> Uploader un Document</h3>
+              <form onSubmit={submitDocument}>
+                <div className="form-group">
+                  <label>Titre du document</label>
+                  <input placeholder="Rapport PFE, Mémoire..." value={documentForm.titre} onChange={e => setDocumentForm({...documentForm, titre: e.target.value})} />
+                </div>
+                
+                <div className="form-group">
+                  <label>Fichier (.txt, .md, .pdf, .docx)</label>
+                  <div className="upload-area">
+                    <input type="file" accept=".txt,.md,.pdf,.docx" ref={fileInputRef} onChange={e => handleFileChange(e, setSelectedFile, setIsExtracting, text => setDocumentForm(prev => ({...prev, contenuBrut: text})))} />
+                    {isExtracting ? (
+                      <p className="upload-text">Extraction en cours...</p>
+                    ) : (
+                      <>
+                        <UploadCloud size={32} className="upload-icon" />
+                        <p className="upload-text">Cliquez ou glissez votre fichier ici</p>
+                        <p className="upload-hint">Taille max conseillée : 5Mo</p>
+                      </>
+                    )}
+                  </div>
+                  {selectedFile && !isExtracting && (
+                    <div className="file-selected">
+                      <FileCheck size={20} />
+                      <span>{selectedFile.name} structuré avec succès</span>
+                    </div>
+                  )}
+                </div>
+                <button type="submit" disabled={!documentForm.contenuBrut || isExtracting} className="btn-primary">Soumettre le document</button>
+              </form>
+            </div>
+
+            <div className="glass-card">
+              <h3><CheckCircle size={20} className="text-primary"/> Lancer une Vérification</h3>
+              <form onSubmit={submitVerification}>
+                <div className="form-group">
+                  <label>Que voulez-vous analyser ?</label>
+                  <select value={verificationForm.typeAnalyse} onChange={e => setVerificationForm({...verificationForm, typeAnalyse: e.target.value})}>
+                    <option value="DOCUMENT">Un Document Uploadé</option>
+                    <option value="THEME">Un Thème Renseigné</option>
+                  </select>
+                </div>
+                {verificationForm.typeAnalyse === 'DOCUMENT' ? (
+                  <div className="form-group">
+                    <label>Fichier du document à vérifier (.pdf, .docx, .txt)</label>
+                    <div className="upload-area">
+                      <input type="file" accept=".txt,.md,.pdf,.docx" ref={veriFileInputRef} onChange={e => handleFileChange(e, setVeriSelectedFile, setIsVeriExtracting, setVeriExtractedText)} />
+                      {isVeriExtracting ? (
+                        <p className="upload-text">Extraction du document...</p>
+                      ) : (
+                        <>
+                          <UploadCloud size={32} className="upload-icon" />
+                          <p className="upload-text">Glissez ou uploadez le document ici</p>
+                        </>
+                      )}
+                    </div>
+                    {veriSelectedFile && !isVeriExtracting && (
+                      <div className="file-selected">
+                        <FileCheck size={20} />
+                        <span>{veriSelectedFile.name} prêt à être vérifié</span>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="form-group">
+                    <label>Nom ou Sujet du Thème</label>
+                    <input placeholder="Ex: Informatique embarquée et IA..." 
+                      value={verificationForm.themeName}
+                      onChange={e => setVerificationForm({...verificationForm, themeName: e.target.value})} 
+                    />
+                  </div>
+                )}
+                <button type="submit" disabled={isVeriExtracting || (verificationForm.typeAnalyse === 'DOCUMENT' && !veriExtractedText)} className="btn-primary">Exécuter l'analyse algorithmique</button>
+              </form>
+            </div>
+          </div>
+          <div className="glass-card" style={{ marginTop: '24px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
+              <h3><ShieldCheck size={20} className="text-primary"/> Vos Documents et Thèmes</h3>
+              <button className="btn-sm" onClick={refreshStudentWorkspace}>Actualiser les statuts</button>
+            </div>
+            
+            <div className="submission-grid">
+              <div className="submission-column">
+                <h4><FileText size={18}/> Thèmes Proposés</h4>
+                {studentThemes.length === 0 ? <p className="upload-hint">Aucun thème soumis.</p> : (
+                  <div className="compact-list">
+                    {studentThemes.map(t => (
+                      <div key={t.id} className="compact-item" onClick={() => setSubmissionDetail({ type: 'Thème', data: t })}>
+                        <div className="item-main">
+                          <span className="item-title">{t.intitule}</span>
+                          <span className={`badge ${t.statut === 'SOUMIS' ? 'pending' : t.statut.includes('REJETE') ? 'rejected' : 'approved'}`}>{t.statut}</span>
+                        </div>
+                        <div className="item-meta">Cliquez pour voir le suivi et les rapports</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+              
+              <div className="submission-column">
+                <h4><FileCheck size={18}/> Documents Déposés</h4>
+                {studentDocuments.length === 0 ? <p className="upload-hint">Aucun document soumis.</p> : (
+                  <div className="compact-list">
+                    {studentDocuments.map(d => (
+                      <div key={d.id} className="compact-item" onClick={() => setSubmissionDetail({ type: 'Document', data: d })}>
+                        <div className="item-main">
+                          <span className="item-title">{d.titre}</span>
+                          <span className={`badge ${d.statut === 'SOUMIS' ? 'pending' : d.statut.includes('REJETE') ? 'rejected' : 'approved'}`}>{d.statut}</span>
+                        </div>
+                        <div className="item-meta">Cliquez pour voir le suivi et les rapports</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+          </>
+        )}
+
+        {currentChef && activeTab === 'en_attente' && (
+          <div className="grid-cards" style={{ gridTemplateColumns: '1fr' }}>
+            <div className="glass-card">
+              <h3>Thèmes En Attente (Département)</h3>
+              {chefThemes.filter(t => t.statut === 'SOUMIS').length === 0 ? <p className="upload-hint">Aucun thème n'est en attente.</p> : (
+                <table className="data-table">
+                  <thead><tr><th>Étudiant</th><th>Sujet</th><th>Statut</th><th>Action</th></tr></thead>
+                  <tbody>
+                    {chefThemes.filter(t => t.statut === 'SOUMIS').map(t => (
+                      <tr key={t.id}>
+                        <td>
+                          {t.etudiant?.prenom} {t.etudiant?.nom}
+                          <br/><small style={{color: 'var(--text-muted)'}}>{t.etudiant?.filiere} ({t.etudiant?.niveau})</small>
+                        </td>
+                        <td>{t.intitule}</td>
+                        <td><span className={`badge pending`}>{t.statut}</span></td>
+                        <td>
+                           <div className="action-btns">
+                             <button className="btn-sm approve" onClick={() => handleDecision(`/api/themes/${t.id}`, 'valider-chef', currentChef.id, refreshChefWorkspace)}>Valider</button>
+                             <button className="btn-sm reject" onClick={() => handleDecision(`/api/themes/${t.id}`, 'rejeter-chef', currentChef.id, refreshChefWorkspace)}>Rejeter</button>
+                             <button className="btn-sm" onClick={() => handlePlagiarismCheck('THEME', t.etudiant.id, null, t.id)}>Plagiat IA</button>
+                           </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+            <div className="glass-card">
+              <h3>Documents du Département (En Attente)</h3>
+              {chefDocuments.filter(d => d.statut === 'SOUMIS').length === 0 ? <p className="upload-hint">Aucun document soumis.</p> : (
+                <table className="data-table">
+                  <thead><tr><th>Étudiant</th><th>Titre</th><th>Statut</th><th>Action</th></tr></thead>
+                  <tbody>
+                    {chefDocuments.filter(d => d.statut === 'SOUMIS').map(d => (
+                      <tr key={d.id}>
+                        <td>
+                          {d.etudiant?.prenom} {d.etudiant?.nom}
+                          <br/><small style={{color: 'var(--text-muted)'}}>{d.etudiant?.filiere} ({d.etudiant?.niveau})</small>
+                        </td>
+                        <td>{d.titre}</td>
+                        <td><span className={`badge pending`}>{d.statut}</span></td>
+                        <td>
+                          <div className="action-btns">
+                            <button className="btn-sm" onClick={() => handleDownloadDocument(d)} title="Télécharger le contenu textuel"><FileDown size={14} /></button>
+                            <button className="btn-sm approve" onClick={() => handleDecision(`/api/documents/${d.id}`, 'valider-chef', currentChef.id, refreshChefWorkspace)}>Valider</button>
+                            <button className="btn-sm reject" onClick={() => handleDecision(`/api/documents/${d.id}`, 'rejeter-chef', currentChef.id, refreshChefWorkspace)}>Rejeter</button>
+                            <button className="btn-sm" onClick={() => handlePlagiarismCheck('DOCUMENT', d.etudiant.id, d.id, null)}>Vérifier Plagiat</button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        )}
+
+        {currentChef && activeTab === 'historique' && (
+          <div className="grid-cards" style={{ gridTemplateColumns: '1fr' }}>
+            <div className="glass-card">
+              <h3>Historique des Thèmes</h3>
+              {chefThemes.filter(t => t.statut !== 'SOUMIS').length === 0 ? <p className="upload-hint">Aucun historique.</p> : (
+                <table className="data-table">
+                  <thead><tr><th>Étudiant</th><th>Sujet</th><th>Statut</th><th>Action</th></tr></thead>
+                  <tbody>
+                    {chefThemes.filter(t => t.statut !== 'SOUMIS').map(t => (
+                      <tr key={t.id}>
+                        <td>{t.etudiant?.prenom} {t.etudiant?.nom} <br/><small style={{color: 'var(--text-muted)'}}>{t.etudiant?.filiere}</small></td>
+                        <td>{t.intitule}</td>
+                        <td><span className={`badge ${t.statut.includes('REJETE') ? 'rejected' : 'approved'}`}>{t.statut}</span></td>
+                        <td><button className="btn-sm" onClick={() => handlePlagiarismCheck('THEME', t.etudiant.id, null, t.id)}>Vérifier Plagiat</button></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+            <div className="glass-card">
+              <h3>Historique des Documents</h3>
+              {chefDocuments.filter(d => d.statut !== 'SOUMIS').length === 0 ? <p className="upload-hint">Aucun historique de documents.</p> : (
+                <table className="data-table">
+                  <thead><tr><th>Étudiant</th><th>Titre</th><th>Statut</th><th>Action</th></tr></thead>
+                  <tbody>
+                    {chefDocuments.filter(d => d.statut !== 'SOUMIS').map(d => (
+                      <tr key={d.id}>
+                        <td>{d.etudiant?.prenom} {d.etudiant?.nom} <br/><small style={{color: 'var(--text-muted)'}}>{d.etudiant?.filiere}</small></td>
+                        <td>{d.titre}</td>
+                        <td><span className={`badge ${d.statut.includes('REJETE') ? 'rejected' : 'approved'}`}>{d.statut}</span></td>
+                        <td>
+                          <div className="action-btns">
+                            <button className="btn-sm" onClick={() => handleDownloadDocument(d)}><FileDown size={14} /></button>
+                            <button className="btn-sm" onClick={() => handlePlagiarismCheck('DOCUMENT', d.etudiant.id, d.id, null)}>Vérifier Plagiat</button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        )}
+
+        {currentDA && activeTab === 'en_attente' && (
+          <div className="grid-cards" style={{ gridTemplateColumns: '1fr' }}>
+            <div className="glass-card">
+              <h3>Thèmes En Attente (Direction)</h3>
+              {daThemes.filter(t => t.statut === 'VALIDE_CHEF').length === 0 ? <p className="upload-hint">Aucun thème disponible pour la validation finale.</p> : (
+                <table className="data-table">
+                  <thead><tr><th>Étudiant</th><th>Sujet</th><th>Rapport Chef</th><th>Statut Final</th><th>Action Finale</th></tr></thead>
+                  <tbody>
+                    {daThemes.filter(t => t.statut === 'VALIDE_CHEF').map(t => (
+                      <tr key={t.id}>
+                        <td>
+                          {t.etudiant?.prenom} {t.etudiant?.nom}
+                          <br/><small style={{color: 'var(--text-muted)'}}>{t.etudiant?.filiere} ({t.etudiant?.niveau})</small>
+                        </td>
+                        <td>{t.intitule}</td>
+                        <td style={{ maxWidth: '200px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={t.rapportChef}>{t.rapportChef || '-'}</td>
+                        <td><span className={`badge pending`}>{t.statut}</span></td>
+                        <td>
+                          <div className="action-btns">
+                            <button className="btn-sm approve" onClick={() => handleDecision(`/api/themes/${t.id}`, 'valider-da', currentDA.id, refreshDaWorkspace)}>Approuver</button>
+                            <button className="btn-sm reject" onClick={() => handleDecision(`/api/themes/${t.id}`, 'rejeter-da', currentDA.id, refreshDaWorkspace)}>Rejeter</button>
+                            <button className="btn-sm" onClick={() => handlePlagiarismCheck('THEME', t.etudiant.id, null, t.id)}>Plagiat IA</button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+            <div className="glass-card">
+              <h3>Documents En Attente (Direction)</h3>
+              {daDocuments.filter(d => d.statut === 'VALIDE_CHEF').length === 0 ? <p className="upload-hint">Aucun document en attente.</p> : (
+                <table className="data-table">
+                  <thead><tr><th>Étudiant</th><th>Titre</th><th>Rapport Chef</th><th>Statut Final</th><th>Action Finale</th></tr></thead>
+                  <tbody>
+                    {daDocuments.filter(d => d.statut === 'VALIDE_CHEF').map(d => (
+                      <tr key={d.id}>
+                        <td>
+                          {d.etudiant?.prenom} {d.etudiant?.nom}
+                          <br/><small style={{color: 'var(--text-muted)'}}>{d.etudiant?.filiere} ({d.etudiant?.niveau})</small>
+                        </td>
+                        <td>{d.titre}</td>
+                        <td style={{ maxWidth: '200px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={d.rapportChef}>{d.rapportChef || '-'}</td>
+                        <td><span className={`badge pending`}>{d.statut}</span></td>
+                        <td>
+                          <div className="action-btns">
+                            <button className="btn-sm" onClick={() => handleDownloadDocument(d)} title="Télécharger"><FileDown size={14} /></button>
+                            <button className="btn-sm approve" onClick={() => handleDecision(`/api/documents/${d.id}`, 'valider-da', currentDA.id, refreshDaWorkspace)}>Approuver Document</button>
+                            <button className="btn-sm reject" onClick={() => handleDecision(`/api/documents/${d.id}`, 'rejeter-da', currentDA.id, refreshDaWorkspace)}>Rejeter Document</button>
+                            <button className="btn-sm" onClick={() => handlePlagiarismCheck('DOCUMENT', d.etudiant.id, d.id, null)}>Vérifier Plagiat</button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        )}
+
+        {currentDA && activeTab === 'historique' && (
+          <div className="grid-cards" style={{ gridTemplateColumns: '1fr' }}>
+            <div className="glass-card">
+              <h3>Historique des Thèmes</h3>
+              {daThemes.filter(t => t.statut !== 'VALIDE_CHEF').length === 0 ? <p className="upload-hint">Aucun historique.</p> : (
+                <table className="data-table">
+                  <thead><tr><th>Étudiant</th><th>Sujet</th><th>Statut</th><th>Action</th></tr></thead>
+                  <tbody>
+                    {daThemes.filter(t => t.statut !== 'VALIDE_CHEF').map(t => (
+                      <tr key={t.id}>
+                        <td>{t.etudiant?.prenom} {t.etudiant?.nom} <br/><small style={{color: 'var(--text-muted)'}}>{t.etudiant?.filiere}</small></td>
+                        <td>{t.intitule}</td>
+                        <td><span className={`badge ${t.statut.includes('REJETE') ? 'rejected' : 'approved'}`}>{t.statut}</span></td>
+                        <td><button className="btn-sm" onClick={() => handlePlagiarismCheck('THEME', t.etudiant.id, null, t.id)}>Vérifier Plagiat</button></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+            <div className="glass-card">
+              <h3>Historique des Documents</h3>
+              {daDocuments.filter(d => d.statut !== 'VALIDE_CHEF').length === 0 ? <p className="upload-hint">Aucun historique de documents.</p> : (
+                <table className="data-table">
+                  <thead><tr><th>Étudiant</th><th>Titre</th><th>Statut</th><th>Action</th></tr></thead>
+                  <tbody>
+                    {daDocuments.filter(d => d.statut !== 'VALIDE_CHEF').map(d => (
+                      <tr key={d.id}>
+                        <td>{d.etudiant?.prenom} {d.etudiant?.nom} <br/><small style={{color: 'var(--text-muted)'}}>{d.etudiant?.filiere}</small></td>
+                        <td>{d.titre}</td>
+                        <td><span className={`badge ${d.statut.includes('REJETE') ? 'rejected' : 'approved'}`}>{d.statut}</span></td>
+                        <td>
+                          <div className="action-btns">
+                            <button className="btn-sm" onClick={() => handleDownloadDocument(d)}><FileDown size={14} /></button>
+                            <button className="btn-sm" onClick={() => handlePlagiarismCheck('DOCUMENT', d.etudiant.id, d.id, null)}>Vérifier Plagiat</button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Modal de Vérification Anti-Plagiat */}
+        {verificationModal.open && (
+        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.6)', backdropFilter: 'blur(3px)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <div className="glass-card" style={{ width: '90%', maxWidth: '500px', backgroundColor: 'var(--card-bg)', border: '1px solid var(--border-color)', borderRadius: '12px', padding: '24px', boxShadow: '0 8px 32px rgba(0,0,0,0.2)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', borderBottom: '1px solid var(--border-color)', paddingBottom: '10px' }}>
+              <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}><ShieldCheck className="text-primary"/> Analyse Anti-Plagiat</h3>
+              <button className="btn-link" style={{ padding: '4px' }} onClick={() => setVerificationModal({ open: false, loading: false, data: null })}><XCircle size={24} color="var(--text-muted)" /></button>
+            </div>
+            
+            {verificationModal.loading ? (
+              <div style={{ textAlign: 'center', padding: '40px 0' }}>
+                <div style={{ width: '40px', height: '40px', border: '3px solid var(--border-color)', borderTopColor: 'var(--primary)', borderRadius: '50%', animation: 'spin 1s linear infinite', margin: '0 auto 16px' }}></div>
+                <p>Évaluation de la conformité en cours...</p>
+              </div>
+            ) : verificationModal.data ? (
+              <div className="verification-results">
+                <div style={{ display: 'flex', justifyContent: 'space-between', padding: '12px 16px', backgroundColor: 'rgba(255,255,255,0.03)', borderRadius: '8px', marginBottom: '8px' }}>
+                  <span style={{ fontWeight: 500 }}>Base de données Locale :</span>
+                  <span className={`badge ${verificationModal.data.scorePlagiatLocal > 30 ? 'rejected' : 'approved'}`}>{verificationModal.data.scorePlagiatLocal}% comparisson</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', padding: '12px 16px', backgroundColor: 'rgba(255,255,255,0.03)', borderRadius: '8px', marginBottom: '8px' }}>
+                  <span style={{ fontWeight: 500 }}>Recherche Internet :</span>
+                  <span className="badge pending">{verificationModal.data.scorePlagiatInternet}% (Désactivé)</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', padding: '12px 16px', backgroundColor: 'rgba(255,255,255,0.03)', borderRadius: '8px', marginBottom: '8px' }}>
+                  <span style={{ fontWeight: 500 }}>Vérification Modèle IA :</span>
+                  <span className="badge pending">{verificationModal.data.scorePlagiatIA}% (Désactivé)</span>
+                </div>
+                <p style={{ marginTop: '20px', fontSize: '0.85em', color: 'var(--text-muted)', lineHeight: '1.5' }}>
+                  * Seul le score de plagiat local est calculé réellement pour le moment via un réseau d'algorithmes (Similarité N-Grammes).
+                </p>
+                <div style={{ marginTop: '24px', textAlign: 'right' }}>
+                  <button className="btn-primary" onClick={() => setVerificationModal({ open: false, loading: false, data: null })}>Accepter Résultat</button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        </div>
+        )}
+
+        {/* Modal de Décision & Rapport */}
+        {decisionModal.open && (
+        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.6)', backdropFilter: 'blur(3px)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <div className="glass-card" style={{ width: '90%', maxWidth: '500px', backgroundColor: 'var(--card-bg)', border: '1px solid var(--border-color)', borderRadius: '12px', padding: '24px', boxShadow: '0 8px 32px rgba(0,0,0,0.2)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', borderBottom: '1px solid var(--border-color)', paddingBottom: '10px' }}>
+              <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}><FileCheck className="text-primary"/> Génération de Rapport</h3>
+              <button className="btn-link" style={{ padding: '4px' }} type="button" onClick={() => setDecisionModal({ open: false })}><XCircle size={24} color="var(--text-muted)" /></button>
+            </div>
+            
+            <form onSubmit={submitDecision}>
+              <div className="form-group" style={{ marginBottom: '16px' }}>
+                <label>Décision Officielle</label>
+                <select 
+                  value={decisionModal.decisionText} 
+                  onChange={e => setDecisionModal({...decisionModal, decisionText: e.target.value})}
+                  className="input-field"
+                  style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-color)', backgroundColor: 'rgba(255,255,255,0.05)', color: 'inherit' }}
+                >
+                  <option value="Approuvé">Valider / Approuver</option>
+                  <option value="Rejeté">Rejeter le manuscrit / thème</option>
+                  <option value="À corriger">Renvoyer pour corrections</option>
+                </select>
+              </div>
+
+              <div className="form-group" style={{ marginBottom: '24px' }}>
+                <label>Description des Remarques</label>
+                <textarea 
+                  required
+                  rows="5"
+                  placeholder="Ex: Le niveau de langage manque de formalités et le plan mériterait d'être d'avantage approfondi. Bonnes recherches cependant."
+                  value={decisionModal.description} 
+                  onChange={e => setDecisionModal({...decisionModal, description: e.target.value})}
+                  style={{ fontFamily: 'inherit', width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid var(--border-color)', backgroundColor: 'rgba(255,255,255,0.05)', color: 'inherit', resize: 'vertical' }}
+                />
+              </div>
+
+              <p style={{ fontSize: '0.85em', color: 'var(--text-muted)', marginBottom: '24px' }}>
+                * Le texte sera formaté automatiquement sous la forme d'un <b>Rapport d'Évaluation Officiel</b> horodaté et attaché au profil de l'étudiant de manière irrémédiable.
+              </p>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px' }}>
+                <button type="button" className="btn-link" onClick={() => setDecisionModal({ open: false })}>Annuler</button>
+                <button type="submit" className="btn-primary" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><CheckCircle size={18}/> Soumettre & Sceller</button>
+              </div>
+            </form>
+          </div>
+        </div>
+        )}
+
+        {/* Global Toasts */}
+        <div className="toast-container">
+          {log.map(item => (
+            <div key={item.id} className={`toast ${item.type}`}>
+              <div className="toast-body">
+                <div className="toast-icon-wrap">
+                  {item.type === 'error' ? <AlertCircle size={18}/> : <CheckCircle size={18}/>}
+                </div>
+                <div className="toast-content">
+                  <span className="toast-title">{item.title}</span>
+                  <span className="toast-msg">{item.message}</span>
+                </div>
+              </div>
+              <div className="toast-progress"><div className="toast-progress-bar"/></div>
+            </div>
+          ))}
+        </div>
+      </main>
+    </div>
+  )
+}
+
+export default App
