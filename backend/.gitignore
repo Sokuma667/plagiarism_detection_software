@@ -33,3 +33,7 @@ build/
 .vscode/
 
 .env
+
+backend/backend.log
+backend/backend.pid
+backend/maven.log
