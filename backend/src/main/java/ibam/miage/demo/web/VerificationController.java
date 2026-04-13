@@ -4,6 +4,7 @@ import ibam.miage.demo.domain.*;
 import ibam.miage.demo.repository.*;
 import ibam.miage.demo.web.dto.CreateVerificationRequest;
 import ibam.miage.demo.service.DocumentComparisonService;
+import ibam.miage.demo.service.VerificationService;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -19,18 +20,18 @@ public class VerificationController {
     private final EtudiantRepository etudiantRepository;
     private final DocumentRepository documentRepository;
     private final ThemeRepository themeRepository;
-    private final DocumentComparisonService documentComparisonService;
+    private final VerificationService verificationService;
 
     public VerificationController(VerificationRepository verificationRepository,
                                   EtudiantRepository etudiantRepository,
                                   DocumentRepository documentRepository,
                                   ThemeRepository themeRepository,
-                                  DocumentComparisonService documentComparisonService) {
+                                  VerificationService verificationService) {
         this.verificationRepository = verificationRepository;
         this.etudiantRepository = etudiantRepository;
         this.documentRepository = documentRepository;
         this.themeRepository = themeRepository;
-        this.documentComparisonService = documentComparisonService;
+        this.verificationService = verificationService;
     }
 
     @PostMapping
@@ -58,13 +59,6 @@ public class VerificationController {
                     .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "document introuvable"));
             verification.setDocument(document);
 
-            // Calcul du véritable score de similarité (Jaccard sur n-grammes)
-            List<Document> validDocs = documentRepository.findAll().stream()
-                    .filter(Document::isValidePourComparaison)
-                    .filter(d -> !d.getId().equals(document.getId()))
-                    .collect(Collectors.toList());
-            scoreLocal = documentComparisonService.calculerScoreLocal(document.getContenuBrut(), validDocs);
-
         } else if (request.typeAnalyse() == VerificationType.THEME) {
             if (request.themeId() == null) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "themeId est obligatoire pour un theme");
@@ -74,13 +68,18 @@ public class VerificationController {
             verification.setTheme(theme);
         }
 
-        verification.setScorePlagiatLocal(scoreLocal);
-
+        // On initialise le rapport car effectuerAnalyseComplete peut en avoir besoin
         Rapport rapport = new Rapport();
         rapport.setListesSources("[]");
         rapport.setPartiesConcernees("[]");
         rapport.setVerification(verification);
         verification.setRapport(rapport);
+
+        // On sauvegarde d'abord pour avoir un ID (utile pour les logs et le rapport)
+        verification = verificationRepository.save(verification);
+
+        // Lancer l'analyse complète (Locale + IA + Internet)
+        verificationService.effectuerAnalyseComplete(verification);
 
         return verificationRepository.save(verification);
     }

@@ -277,7 +277,57 @@ function App() {
     } catch (e) {
       pushLog('Erreur de génération PDF.', 'Erreur', 'error')
     }
+  };
+
+  const handleExportVerificationPDF = (data) => {
+    if (!data) return
+    try {
+      const doc = new jsPDF()
+      const margin = 20
+      doc.setFontSize(20)
+      doc.setTextColor(26, 115, 232)
+      doc.text("RAPPORT D'ANALYSE ANTI-PLAGIAT", margin, 30)
+      
+      doc.setFontSize(10)
+      doc.setTextColor(100)
+      doc.text(`Généré le : ${new Date().toLocaleString()}`, margin, 38)
+      doc.line(margin, 42, 190, 42)
+
+      doc.setFontSize(14)
+      doc.setTextColor(0)
+      doc.text("Scores de Conformité", margin, 55)
+      
+      doc.setFontSize(12)
+      doc.text(`- Similarité Locale : ${data.scorePlagiatLocal.toFixed(1)}%`, margin + 5, 65)
+      doc.text(`- Similarité Internet : ${data.scorePlagiatInternet.toFixed(1)}%`, margin + 5, 73)
+      doc.text(`- Probabilité IA : ${data.scorePlagiatIA.toFixed(1)}%`, margin + 5, 81)
+
+      if (data.rapport?.listesSources) {
+        const sources = JSON.parse(data.rapport.listesSources)
+        if (sources.length > 0) {
+          doc.setFontSize(14)
+          doc.text("Sources Internet Identifiées", margin, 100)
+          doc.setFontSize(10)
+          let y = 110
+          sources.forEach((s, i) => {
+            if (y > 270) { doc.addPage(); y = 20 }
+            doc.setTextColor(0)
+            doc.text(`${i+1}. ${s.pageTitle}`, margin + 5, y)
+            doc.setTextColor(26, 115, 232)
+            doc.text(s.url, margin + 10, y + 5)
+            y += 15
+          })
+        }
+      }
+
+      doc.save(`Rapport_Antiplagiat_${data.id || 'export'}.pdf`)
+      pushLog('Rapport PDF généré avec succès.', 'Export Terminé')
+    } catch (e) {
+      console.error(e)
+      pushLog('Erreur lors de la génération du PDF.', 'Erreur', 'error')
+    }
   }
+
 
   // ==== Document Extraction Logic ====
   const handleFileChange = async (event, setFileDest, setExtracting, setOutput) => {
@@ -880,21 +930,39 @@ function App() {
               <div className="verification-results">
                 <div style={{ display: 'flex', justifyContent: 'space-between', padding: '12px 16px', backgroundColor: 'rgba(255,255,255,0.03)', borderRadius: '8px', marginBottom: '8px' }}>
                   <span style={{ fontWeight: 500 }}>Base de données Locale :</span>
-                  <span className={`badge ${verificationModal.data.scorePlagiatLocal > 30 ? 'rejected' : 'approved'}`}>{verificationModal.data.scorePlagiatLocal}% comparisson</span>
+                  <span className={`badge ${verificationModal.data.scorePlagiatLocal > 30 ? 'rejected' : 'approved'}`}>{verificationModal.data.scorePlagiatLocal.toFixed(1)}% de similarité</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', padding: '12px 16px', backgroundColor: 'rgba(255,255,255,0.03)', borderRadius: '8px', marginBottom: '8px' }}>
                   <span style={{ fontWeight: 500 }}>Recherche Internet :</span>
-                  <span className="badge pending">{verificationModal.data.scorePlagiatInternet}% (Désactivé)</span>
+                  <span className={`badge ${verificationModal.data.scorePlagiatInternet > 15 ? 'rejected' : 'approved'}`}>{verificationModal.data.scorePlagiatInternet.toFixed(1)}% trouvé sur le web</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', padding: '12px 16px', backgroundColor: 'rgba(255,255,255,0.03)', borderRadius: '8px', marginBottom: '8px' }}>
-                  <span style={{ fontWeight: 500 }}>Vérification Modèle IA :</span>
-                  <span className="badge pending">{verificationModal.data.scorePlagiatIA}% (Désactivé)</span>
+                  <span style={{ fontWeight: 500 }}>Probabilité Génération IA :</span>
+                  <span className={`badge ${verificationModal.data.scorePlagiatIA > 50 ? 'rejected' : verificationModal.data.scorePlagiatIA > 30 ? 'pending' : 'approved'}`}>{verificationModal.data.scorePlagiatIA.toFixed(1)}% (IA probable)</span>
                 </div>
-                <p style={{ marginTop: '20px', fontSize: '0.85em', color: 'var(--text-muted)', lineHeight: '1.5' }}>
-                  * Seul le score de plagiat local est calculé réellement pour le moment via un réseau d'algorithmes (Similarité N-Grammes).
+
+                {verificationModal.data.rapport?.listesSources && JSON.parse(verificationModal.data.rapport.listesSources).length > 0 && (
+                  <div style={{ marginTop: '20px' }}>
+                    <h4 style={{ fontSize: '0.9em', marginBottom: '10px', color: 'var(--primary)' }}>Sources Internet Identifiées :</h4>
+                    <div style={{ maxHeight: '150px', overflowY: 'auto', paddingRight: '4px' }}>
+                      {JSON.parse(verificationModal.data.rapport.listesSources).map((source, idx) => (
+                        <div key={idx} style={{ padding: '8px', borderLeft: '2px solid var(--primary)', backgroundColor: 'rgba(255,255,255,0.02)', marginBottom: '6px', fontSize: '0.8em' }}>
+                          <div style={{ fontWeight: '500', marginBottom: '2px' }}>{source.pageTitle}</div>
+                          <a href={source.url} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--primary)', textDecoration: 'none', wordBreak: 'break-all', opacity: 0.8 }}>{source.url}</a>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <p style={{ marginTop: '20px', fontSize: '0.8em', color: 'var(--text-muted)', lineHeight: '1.4' }}>
+                  * L'analyse complète utilise une combinaison de comparaison N-Grammes (Locale), recherche Web dynamique et modèles RoBERTa/Burstiness pour l'IA.
                 </p>
-                <div style={{ marginTop: '24px', textAlign: 'right' }}>
-                  <button className="btn-primary" onClick={() => setVerificationModal({ open: false, loading: false, data: null })}>Accepter Résultat</button>
+                <div style={{ marginTop: '24px', display: 'flex', justifyContent: 'flex-end', gap: '12px' }}>
+                  <button className="btn-sm" onClick={() => handleExportVerificationPDF(verificationModal.data)} style={{ display: 'flex', alignItems: 'center', gap: '8px', backgroundColor: 'rgba(255,255,255,0.05)', color: 'white' }}>
+                    <FileDown size={14}/> Exporter PDF
+                  </button>
+                  <button className="btn-primary" onClick={() => setVerificationModal({ open: false, loading: false, data: null })}>Fermer</button>
                 </div>
               </div>
             ) : null}
@@ -947,6 +1015,62 @@ function App() {
                 <button type="submit" className="btn-primary" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><CheckCircle size={18}/> Soumettre & Sceller</button>
               </div>
             </form>
+          </div>
+        </div>
+        )}
+
+        {/* Modal de Détails de Soumission (Étudiant) */}
+        {submissionDetail && (
+        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.6)', backdropFilter: 'blur(3px)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+          <div className="glass-card" style={{ width: '90%', maxWidth: '600px', backgroundColor: 'var(--card-bg)', border: '1px solid var(--border-color)', borderRadius: '12px', padding: '24px', boxShadow: '0 8px 32px rgba(0,0,0,0.2)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', borderBottom: '1px solid var(--border-color)', paddingBottom: '10px' }}>
+              <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}><FileText className="text-primary"/> Détails du {submissionDetail.type}</h3>
+              <button className="btn-link" style={{ padding: '4px' }} onClick={() => setSubmissionDetail(null)}><XCircle size={24} color="var(--text-muted)" /></button>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              <div>
+                <label style={{ fontSize: '0.8em', color: 'var(--text-muted)' }}>Titre / Intitule</label>
+                <p style={{ fontSize: '1.2em', fontWeight: '500' }}>{submissionDetail.data.titre || submissionDetail.data.intitule}</p>
+              </div>
+
+              <div style={{ display: 'flex', gap: '24px' }}>
+                <div>
+                  <label style={{ fontSize: '0.8em', color: 'var(--text-muted)' }}>Statut Actuel</label>
+                  <div><span className={`badge ${submissionDetail.data.statut === 'SOUMIS' ? 'pending' : submissionDetail.data.statut.includes('REJETE') ? 'rejected' : 'approved'}`}>{submissionDetail.data.statut}</span></div>
+                </div>
+                <div>
+                  <label style={{ fontSize: '0.8em', color: 'var(--text-muted)' }}>Date de Soumission</label>
+                  <p>{new Date(submissionDetail.data.dateSoumission || submissionDetail.data.dateCreation).toLocaleDateString('fr-FR')}</p>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '10px' }}>
+                <div style={{ padding: '16px', backgroundColor: 'rgba(255,255,255,0.03)', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+                  <h4 style={{ fontSize: '0.9em', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}><ShieldCheck size={16} className="text-primary"/> Évaluation du Département</h4>
+                  <p style={{ fontSize: '0.9em', whiteSpace: 'pre-wrap', color: submissionDetail.data.rapportChef ? 'inherit' : 'var(--text-muted)' }}>
+                    {submissionDetail.data.rapportChef || "En attente d'évaluation par le Chef de Département."}
+                  </p>
+                </div>
+
+                <div style={{ padding: '16px', backgroundColor: 'rgba(255,255,255,0.03)', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+                  <h4 style={{ fontSize: '0.9em', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}><CheckCircle size={16} className="text-secondary" style={{color: 'var(--success)'}}/> Validation Direction</h4>
+                  <p style={{ fontSize: '0.9em', whiteSpace: 'pre-wrap', color: submissionDetail.data.rapportDA ? 'inherit' : 'var(--text-muted)' }}>
+                    {submissionDetail.data.rapportDA || "Le document n'a pas encore été transmis à la Direction Adjointe."}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div style={{ marginTop: '24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              {submissionDetail.type === 'Document' && (
+                <button className="btn-sm" onClick={() => handleDownloadDocument(submissionDetail.data)} style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <FileDown size={14}/> Télécharger PDF
+                </button>
+              )}
+              <div style={{ flex: 1 }}></div>
+              <button className="btn-primary" onClick={() => setSubmissionDetail(null)}>Fermer</button>
+            </div>
           </div>
         </div>
         )}

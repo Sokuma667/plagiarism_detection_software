@@ -37,3 +37,4 @@ build/
 backend/backend.log
 backend/backend.pid
 backend/maven.log
+backend/logins.md

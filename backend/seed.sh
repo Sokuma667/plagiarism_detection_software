@@ -162,7 +162,7 @@ ensure_departement() {
     return
   fi
   local json
-  json=$(post /api/departements "{\"nomDepartement\":\"Informatique\",\"chefDptId\":$chef_id}")
+  json=$(post /api/departements "{\"nomDepartement\":\"Informatique\",\"chefDptId\":$chef_id,\"filieres\":[\"MIAGE\",\"ADB\",\"ABF\",\"MID\",\"CCA\"]}")
   printf '%s' "$json" | extract_id
 }
 
