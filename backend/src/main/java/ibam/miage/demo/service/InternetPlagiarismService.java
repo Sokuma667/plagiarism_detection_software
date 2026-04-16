@@ -1,7 +1,6 @@
 package ibam.miage.demo.service;
 
-import ibam.miage.demo.client.GoogleSearchClient;
-import ibam.miage.demo.client.HuggingFaceClient;
+import ibam.miage.demo.client.SerpSearchClient;
 import ibam.miage.demo.client.WebContentScraper;
 import ibam.miage.demo.web.dto.PlagiarismResult;
 import ibam.miage.demo.web.dto.PlagiarismSource;
@@ -17,9 +16,9 @@ import java.util.stream.Collectors;
 @Slf4j
 public class InternetPlagiarismService {
 
-    private final GoogleSearchClient searchClient;
+    private final SerpSearchClient searchClient;
     private final WebContentScraper scraper;
-    private final HuggingFaceClient hfClient;
+    private final SimilarityService similarityService;
 
     @Value("${app.plagiarism.chunk-size:50}")
     private int chunkSize;
@@ -27,15 +26,15 @@ public class InternetPlagiarismService {
     @Value("${app.plagiarism.chunk-overlap:10}")
     private int chunkOverlap;
 
-    @Value("${app.plagiarism.similarity-threshold:0.85}")
+    @Value("${app.plagiarism.similarity-threshold:0.75}")
     private double threshold;
 
-    public InternetPlagiarismService(GoogleSearchClient searchClient, 
+    public InternetPlagiarismService(SerpSearchClient searchClient, 
                                      WebContentScraper scraper, 
-                                     HuggingFaceClient hfClient) {
+                                     SimilarityService similarityService) {
         this.searchClient = searchClient;
         this.scraper = scraper;
-        this.hfClient = hfClient;
+        this.similarityService = similarityService;
     }
 
     /**
@@ -52,7 +51,7 @@ public class InternetPlagiarismService {
 
         // On n'analyse pas tous les chunks si le texte est très long pour préserver les quotas API
         // On en choisit un échantillon représentatif (max 10 chunks par analyse par défaut)
-        int maxChunksToProcess = 10;
+        int maxChunksToProcess = 20;
         List<String> selectedChunks = chunks.size() <= maxChunksToProcess ? chunks : selectRepresentativeChunks(chunks, maxChunksToProcess);
 
         for (String chunk : selectedChunks) {
@@ -79,14 +78,18 @@ public class InternetPlagiarismService {
 
     private List<PlagiarismSource> processChunk(String chunk) {
         List<PlagiarismSource> sourcesFound = new ArrayList<>();
+        log.info("📦 Chunk analysé: '{}'...", chunk.substring(0, Math.min(50, chunk.length())));
+        
         List<SearchResult> searchResults = searchClient.search(chunk);
+        log.info("🔎 {} résultats trouvés", searchResults.size());
 
         for (SearchResult result : searchResults) {
             String pageContent = scraper.fetchPageContent(result.getUrl());
             if (pageContent.isBlank()) continue;
 
-            // Comparaison sémantique
-            Double similarity = hfClient.computeSimilarity(chunk, pageContent);
+            // Comparaison sémantique locale
+            Double similarity = similarityService.computeSimilarity(chunk, pageContent);
+            log.info("📊 Similarité avec {}: {}", result.getUrl(), similarity);
 
             if (similarity >= threshold) {
                 sourcesFound.add(PlagiarismSource.builder()

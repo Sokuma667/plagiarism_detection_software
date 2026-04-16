@@ -31,20 +31,20 @@ public class DirecteurAdjointWorkspaceController {
     }
 
     @GetMapping("/{daId}/themes")
-    public List<Theme> themesEnAttente(@PathVariable Long daId) {
+    public List<Theme> themesPourDA(@PathVariable Long daId) {
         directeurAdjointRepository.findById(daId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "directeur adjoint introuvable"));
         return themeRepository.findAll().stream()
-                .filter(t -> t.getStatut() == ThemeStatus.VALIDE_CHEF)
+                .filter(t -> t.getStatut() != ThemeStatus.SOUMIS)
                 .collect(Collectors.toList());
     }
 
     @GetMapping("/{daId}/documents")
-    public List<Document> documentsEnAttente(@PathVariable Long daId) {
+    public List<Document> documentsPourDA(@PathVariable Long daId) {
         directeurAdjointRepository.findById(daId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "directeur adjoint introuvable"));
         return documentRepository.findAll().stream()
-                .filter(d -> d.getStatut() == DocumentStatus.VALIDE_CHEF)
+                .filter(d -> d.getStatut() != DocumentStatus.SOUMIS)
                 .collect(Collectors.toList());
     }
 }

@@ -123,6 +123,24 @@ public class DocumentController {
         return documentRepository.save(document);
     }
 
+    @PostMapping("/{id}/transmettre")
+    public Document transmettreEtudiant(@PathVariable Long id, @RequestBody DecisionRequest request) {
+        Document document = getDocument(id);
+        if (document.getStatut() != DocumentStatus.VALIDE_DA && document.getStatut() != DocumentStatus.REJETE_DA) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Le document n'est pas prêt pour transmission.");
+        }
+        ChefDpt chef = chefDptRepository.findById(request.validateurId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "chef de departement introuvable"));
+        
+        document.setRapportFinal(request.rapport());
+        if (document.getStatut() == DocumentStatus.VALIDE_DA) {
+            document.setStatut(DocumentStatus.VALIDE_FINAL);
+        } else {
+            document.setStatut(DocumentStatus.REJETE_FINAL);
+        }
+        return documentRepository.save(document);
+    }
+
     private String calculeEmpreinte(String contenu) {
         if (contenu == null) {
             return null;

@@ -17,9 +17,10 @@ public class WebContentScraper {
     @Cacheable(value = "web-content", key = "#url")
     public String fetchPageContent(String url) {
         try {
+            log.info("🌐 Scraping de: {}", url);
             Document doc = Jsoup.connect(url)
                     .userAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36")
-                    .timeout(5000) // 5 secondes timeout
+                    .timeout(10000) // 10 secondes timeout
                     .get();
 
             // On essaie de cibler le contenu principal pour éviter les headers/footers
@@ -29,11 +30,18 @@ public class WebContentScraper {
                 mainText = doc.body().text();
             }
 
+            log.info("📄 Contenu récupéré: {} caractères", mainText.length());
+
+            if (mainText.isBlank()) {
+                log.warn("⚠️ Contenu vide pour {}", url);
+                return "";
+            }
+
             // Limiter à 5000 caractères pour ne pas saturer la mémoire et rester dans les limites des modèles
             return mainText.substring(0, Math.min(5000, mainText.length()));
 
         } catch (Exception e) {
-            log.warn("Impossible de scraper {}: {}", url, e.getMessage());
+            log.warn("❌ Impossible de scraper {}: {}", url, e.getMessage());
             return "";
         }
     }

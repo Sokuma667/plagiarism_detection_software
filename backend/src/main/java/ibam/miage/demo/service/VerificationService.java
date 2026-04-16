@@ -1,9 +1,11 @@
 package ibam.miage.demo.service;
 
 import ibam.miage.demo.domain.Document;
+import ibam.miage.demo.domain.Theme;
 import ibam.miage.demo.domain.Verification;
 import ibam.miage.demo.domain.VerificationType;
 import ibam.miage.demo.repository.DocumentRepository;
+import ibam.miage.demo.repository.ThemeRepository;
 import ibam.miage.demo.web.dto.AiDetectionResult;
 import ibam.miage.demo.web.dto.PlagiarismResult;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -22,17 +24,20 @@ public class VerificationService {
     private final AiDetectionService aiDetectionService;
     private final InternetPlagiarismService internetPlagiarismService;
     private final DocumentRepository documentRepository;
+    private final ThemeRepository themeRepository;
     private final ObjectMapper objectMapper;
 
     public VerificationService(DocumentComparisonService documentComparisonService,
                                AiDetectionService aiDetectionService,
                                InternetPlagiarismService internetPlagiarismService,
                                DocumentRepository documentRepository,
+                               ThemeRepository themeRepository,
                                ObjectMapper objectMapper) {
         this.documentComparisonService = documentComparisonService;
         this.aiDetectionService = aiDetectionService;
         this.internetPlagiarismService = internetPlagiarismService;
         this.documentRepository = documentRepository;
+        this.themeRepository = themeRepository;
         this.objectMapper = objectMapper;
     }
 
@@ -60,10 +65,25 @@ public class VerificationService {
 
         // 1. Analyse locale (déjà existante)
         CompletableFuture<Double> localFuture = CompletableFuture.supplyAsync(() -> {
+            // Rechercher les documents approuvés
             List<Document> validDocs = documentRepository.findAll().stream()
                     .filter(Document::isValidePourComparaison)
                     .filter(d -> verification.getDocument() == null || !d.getId().equals(verification.getDocument().getId()))
                     .collect(Collectors.toList());
+            
+            // On ajoute aussi les thèmes approuvés comme base de comparaison (le titre du thème)
+            List<Document> themePseudoDocs = themeRepository.findAll().stream()
+                    .filter(Theme::isValidePourComparaison)
+                    .filter(t -> verification.getTheme() == null || !t.getId().equals(verification.getTheme().getId()))
+                    .map(t -> {
+                        Document d = new Document();
+                        d.setContenuBrut(t.getIntitule());
+                        return d;
+                    })
+                    .collect(Collectors.toList());
+            
+            validDocs.addAll(themePseudoDocs);
+
             return documentComparisonService.calculerScoreLocal(finalContenu, validDocs);
         });
 

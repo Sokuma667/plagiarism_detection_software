@@ -113,4 +113,22 @@ public class ThemeController {
         theme.setValidePourComparaison(false);
         return themeRepository.save(theme);
     }
+
+    @PostMapping("/{id}/transmettre")
+    public Theme transmettreEtudiant(@PathVariable Long id, @RequestBody DecisionRequest request) {
+        Theme theme = getTheme(id);
+        if (theme.getStatut() != ThemeStatus.VALIDE_DA && theme.getStatut() != ThemeStatus.REJETE_DA) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Le thème n'est pas prêt pour transmission.");
+        }
+        ChefDpt chef = chefDptRepository.findById(request.validateurId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "chef de departement introuvable"));
+        
+        theme.setRapportFinal(request.rapport());
+        if (theme.getStatut() == ThemeStatus.VALIDE_DA) {
+            theme.setStatut(ThemeStatus.VALIDE_FINAL);
+        } else {
+            theme.setStatut(ThemeStatus.REJETE_FINAL);
+        }
+        return themeRepository.save(theme);
+    }
 }

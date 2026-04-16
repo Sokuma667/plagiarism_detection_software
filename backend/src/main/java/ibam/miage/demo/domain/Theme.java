@@ -45,6 +45,9 @@ public class Theme {
     @Column(columnDefinition = "TEXT")
     private String rapportDA;
 
+    @Column(columnDefinition = "TEXT")
+    private String rapportFinal;
+
     public Long getId() {
         return id;
     }
@@ -115,5 +118,13 @@ public class Theme {
 
     public void setRapportDA(String rapportDA) {
         this.rapportDA = rapportDA;
+    }
+
+    public String getRapportFinal() {
+        return rapportFinal;
+    }
+
+    public void setRapportFinal(String rapportFinal) {
+        this.rapportFinal = rapportFinal;
     }
 }

@@ -88,7 +88,9 @@ public class HuggingFaceClient {
                     .onErrorReturn(List.of(0.0))
                     .block();
 
-            return (scores != null && !scores.isEmpty()) ? scores.get(0) : 0.0;
+            Double score = (scores != null && !scores.isEmpty()) ? scores.get(0) : 0.0;
+            log.info("Score de similarité HuggingFace: {}", score);
+            return score;
         } catch (Exception e) {
             log.error("Erreur HuggingFace similarity: {}", e.getMessage());
         }

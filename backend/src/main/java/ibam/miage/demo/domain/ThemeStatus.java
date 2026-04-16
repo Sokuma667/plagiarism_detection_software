@@ -5,5 +5,7 @@ public enum ThemeStatus {
     REJETE_CHEF,
     VALIDE_CHEF,
     REJETE_DA,
-    VALIDE_DA
+    VALIDE_DA,
+    VALIDE_FINAL,
+    REJETE_FINAL
 }
