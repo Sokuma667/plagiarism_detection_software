@@ -13,7 +13,9 @@ import {
   FileCheck,
   User,
   AlertCircle,
-  FileDown
+  FileDown,
+  Clock,
+  Loader2
 } from 'lucide-react'
 import './index.css'
 
@@ -52,6 +54,7 @@ function App() {
   const [studentDocuments, setStudentDocuments] = useState([])
   const [log, setLog] = useState([])
   const [verificationModal, setVerificationModal] = useState({ open: false, loading: false, data: null })
+  const [analysisProgress, setAnalysisProgress] = useState({ active: false, id: null, progress: 0, message: '', status: '' })
   const [decisionModal, setDecisionModal] = useState({ open: false, endpoint: '', action: '', validateurId: null, refreshFn: null, decisionText: 'Approuvé', description: '' })
   const [submissionDetail, setSubmissionDetail] = useState(null)
   const [activeTab, setActiveTab] = useState('en_attente')
@@ -82,6 +85,42 @@ function App() {
   useEffect(() => {
     if (currentStudent) refreshStudentWorkspace()
   }, [currentStudent])
+
+  // Polling for analysis progress
+  useEffect(() => {
+    let interval;
+    if (analysisProgress.active && analysisProgress.id) {
+      interval = setInterval(async () => {
+        try {
+          const res = await fetch(`${API_URL}/api/verifications/${analysisProgress.id}`, { headers: authHeaders() });
+          if (res.ok) {
+            const data = await res.json();
+            setAnalysisProgress(prev => ({
+              ...prev,
+              progress: data.progression || 0,
+              message: data.messageStatus || '',
+              status: data.statutAnalyse
+            }));
+
+            if (data.statutAnalyse === 'COMPLETED' || data.statutAnalyse === 'FAILED') {
+              clearInterval(interval);
+              setAnalysisProgress(prev => ({ ...prev, active: false }));
+              setVerificationModal({ open: true, loading: false, data: data });
+              if (data.statutAnalyse === 'COMPLETED') {
+                pushLog('Analyse terminée avec succès.', 'Vérification terminée');
+              } else {
+                pushLog('L\'analyse a échoué.', 'Erreur Analyse', 'error');
+              }
+              refreshStudentWorkspace();
+            }
+          }
+        } catch (e) {
+          console.error("Polling error:", e);
+        }
+      }, 2000);
+    }
+    return () => clearInterval(interval);
+  }, [analysisProgress.active, analysisProgress.id]);
 
   const pushLog = (message, title = 'Notification', type = 'success') => {
     const id = crypto.randomUUID()
@@ -150,7 +189,10 @@ function App() {
     localStorage.setItem('plagiat_user', JSON.stringify(user))
     localStorage.setItem('plagiat_token', newToken)
     setToken(newToken)
-    if (user.role === 'ETUDIANT') setCurrentStudent(user)
+    if (user.role === 'ETUDIANT') {
+      setCurrentStudent(user)
+      setActiveTab('nouveau')
+    }
     else if (user.role === 'CHEF_DPT') setCurrentChef(user)
     else if (user.role === 'DIRECTEUR_ADJOINT') setCurrentDA(user)
   }
@@ -206,9 +248,21 @@ function App() {
     setStudentDocuments(allDocs.filter(d => d.etudiant && d.etudiant.id === currentStudent.id))
   }
 
-  const handleDecision = (endpoint, action, validateurId, refreshFn) => {
-    let defaultDecision = action.includes('valider') || action.includes('approuver') ? 'Approuvé' : 'Rejeté'
-    setDecisionModal({ open: true, endpoint, action, validateurId, refreshFn, decisionText: defaultDecision, description: '' })
+  const handleDecision = (endpoint, action, validateurId, refreshFn, item = null) => {
+    let defaultDecision = (action.includes('valider') || action.includes('approuver') || action.includes('transmettre')) ? 'Approuvé' : 'Rejeté'
+    let prefillDescription = '';
+    if (action === 'transmettre' && item) {
+      prefillDescription = `RAPPORT FINAL BASÉ SUR L'ÉVALUATION DU DA :\n${item.rapportDA || ''}\n\nDécision confirmée par le Chef de Département.`;
+    }
+    setDecisionModal({ 
+      open: true, 
+      endpoint, 
+      action, 
+      validateurId, 
+      refreshFn, 
+      decisionText: defaultDecision, 
+      description: prefillDescription 
+    })
   }
 
   const submitDecision = async (e) => {
@@ -227,21 +281,21 @@ function App() {
   }
 
   const handlePlagiarismCheck = async (typeAnalyse, etudiantId, documentId, themeId) => {
-    setVerificationModal({ open: true, loading: true, data: null })
     const payload = { typeAnalyse, etudiantId, documentId, themeId }
     try {
-      const response = await fetch(`${API_URL}/api/verifications`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders() },
-        body: JSON.stringify(payload)
-      })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.message || 'Erreur')
-      setVerificationModal({ open: true, loading: false, data: data })
-      pushLog('Vérification terminée.', 'Succès')
+      const success = await handleSubmit('/api/verifications', payload, 'Vérification')
+      if (success) {
+        pushLog('Analyse lancée en arrière-plan.', 'Vérification')
+        setAnalysisProgress({ 
+          active: true, 
+          id: success.id, 
+          progress: 0, 
+          message: 'Démarrage...', 
+          status: 'PROCESSING' 
+        });
+      }
     } catch (e) {
-      setVerificationModal({ open: false, loading: false, data: null })
-      pushLog(e.message, 'Erreur Vérification', 'error')
+      pushLog(e.message, 'Erreur Analyse', 'error')
     }
   }
 
@@ -298,9 +352,9 @@ function App() {
       doc.text("Scores de Conformité", margin, 55)
       
       doc.setFontSize(12)
-      doc.text(`- Similarité Locale : ${data.scorePlagiatLocal.toFixed(1)}%`, margin + 5, 65)
-      doc.text(`- Similarité Internet : ${data.scorePlagiatInternet.toFixed(1)}%`, margin + 5, 73)
-      doc.text(`- Probabilité IA : ${data.scorePlagiatIA.toFixed(1)}%`, margin + 5, 81)
+      doc.text(`- Similarité Locale : ${(data.scorePlagiatLocal || 0).toFixed(1)}%`, margin + 5, 65)
+      doc.text(`- Similarité Internet : ${(data.scorePlagiatInternet || 0).toFixed(1)}%`, margin + 5, 73)
+      doc.text(`- Probabilité IA : ${(data.scorePlagiatIA || 0).toFixed(1)}%`, margin + 5, 81)
 
       if (data.rapport?.listesSources) {
         const sources = JSON.parse(data.rapport.listesSources)
@@ -320,11 +374,38 @@ function App() {
         }
       }
 
-      doc.save(`Rapport_Antiplagiat_${data.id || 'export'}.pdf`)
-      pushLog('Rapport PDF généré avec succès.', 'Export Terminé')
+      doc.save(`Rapport_Plagiat_${new Date().getTime()}.pdf`)
     } catch (e) {
-      console.error(e)
-      pushLog('Erreur lors de la génération du PDF.', 'Erreur', 'error')
+      console.error("PDF Error:", e)
+      pushLog("Erreur lors de la génération du PDF", "Erreur", "error")
+    }
+  };
+
+  const handleDownloadRapportPDF = (rapportText, etudiant, titre) => {
+    if (!rapportText) return pushLog("Aucun rapport disponible.", "Info")
+    try {
+      const doc = new jsPDF()
+      const margin = 20
+      doc.setFontSize(18)
+      doc.setTextColor(26, 115, 232)
+      doc.text("RAPPORT D'ÉVALUATION", margin, 30)
+      
+      doc.setFontSize(10)
+      doc.setTextColor(100)
+      doc.text(`Document : ${titre || 'N/A'}`, margin, 40)
+      doc.text(`Étudiant : ${etudiant || 'N/A'}`, margin, 45)
+      doc.text(`Date : ${new Date().toLocaleDateString()}`, margin, 50)
+      doc.line(margin, 55, 190, 55)
+
+      doc.setFontSize(12)
+      doc.setTextColor(0)
+      const splitText = doc.splitTextToSize(rapportText, 170)
+      doc.text(splitText, margin, 70)
+
+      doc.save(`Rapport_Dpt_${etudiant?.replace(/\s+/g, '_') || 'eval'}.pdf`)
+    } catch (e) {
+      console.error("PDF Error:", e)
+      pushLog("Erreur PDF", "Erreur", "error")
     }
   }
 
@@ -428,12 +509,20 @@ function App() {
     }
     const success = await handleSubmit('/api/verifications', payload, 'Vérification')
     if (success) {
-      pushLog('Analyse de plagiat lancée.', 'Vérification Complète')
+      pushLog('Analyse de plagiat lancée en arrière-plan.', 'Vérification en cours')
       setVeriSelectedFile(null)
       setVeriExtractedText('')
       setVerificationForm({...verificationForm, themeName: ''})
       if (veriFileInputRef.current) veriFileInputRef.current.value = ''
-      setVerificationModal({ open: true, loading: false, data: success })
+      
+      // Start polling
+      setAnalysisProgress({ 
+        active: true, 
+        id: success.id, 
+        progress: 0, 
+        message: 'Démarrage...', 
+        status: 'PROCESSING' 
+      });
     }
   }
 
@@ -533,13 +622,30 @@ function App() {
           <span>Antiplagiat</span>
         </div>
         <div className="sidebar-section">
-          <div className={`sidebar-item ${activeTab === 'en_attente' ? 'active' : ''}`} onClick={() => setActiveTab('en_attente')} style={{ cursor: 'pointer' }}>
-            <LayoutDashboard size={18} /> Tableau de bord
-          </div>
-          {(currentChef || currentDA) && (
-            <div className={`sidebar-item ${activeTab === 'historique' ? 'active' : ''}`} onClick={() => setActiveTab('historique')} style={{ cursor: 'pointer' }}>
-              <FileText size={18} /> Historique
-            </div>
+          {currentStudent ? (
+            <>
+              <div className={`sidebar-item ${activeTab === 'nouveau' ? 'active' : ''}`} onClick={() => setActiveTab('nouveau')} style={{ cursor: 'pointer' }}>
+                <UploadCloud size={18} /> Nouveau Dépôt
+              </div>
+              <div className={`sidebar-item ${activeTab === 'en_attente' ? 'active' : ''}`} onClick={() => setActiveTab('en_attente')} style={{ cursor: 'pointer' }}>
+                <Clock size={18} /> Suivi des Dépôts
+              </div>
+              <div className={`sidebar-item ${activeTab === 'valides' ? 'active' : ''}`} onClick={() => setActiveTab('valides')} style={{ cursor: 'pointer' }}>
+                <CheckCircle size={18} /> Décisions Finales
+              </div>
+            </>
+          ) : (
+            <>
+              <div className={`sidebar-item ${activeTab === 'en_attente' ? 'active' : ''}`} onClick={() => setActiveTab('en_attente')} style={{ cursor: 'pointer' }}>
+                <Clock size={18} /> En Attente
+              </div>
+              <div className={`sidebar-item ${activeTab === 'valides' ? 'active' : ''}`} onClick={() => setActiveTab('valides')} style={{ cursor: 'pointer' }}>
+                <CheckCircle size={18} /> Validés
+              </div>
+              <div className={`sidebar-item ${activeTab === 'rejetes' ? 'active' : ''}`} onClick={() => setActiveTab('rejetes')} style={{ cursor: 'pointer' }}>
+                <XCircle size={18} /> Rejetés
+              </div>
+            </>
           )}
         </div>
         <div className="sidebar-footer">
@@ -559,10 +665,11 @@ function App() {
       <main className="main-content">
         <div className="page-header">
           <h1>Espace {roleDisplay}</h1>
-          <p>{currentStudent ? "Gérez vos soumissions et consultez vos vérifications." : "Supervisez et validez les soumissions des étudiants."}</p>
+          <p>{currentStudent ? "Gérez vos soumissions et consultez vos vérifications officielles." : "Supervisez et validez les soumissions des étudiants."}</p>
         </div>
 
-        {currentStudent && (
+
+        {currentStudent && activeTab === 'nouveau' && (
           <>
           <div className="grid-cards">
             <div className="glass-card">
@@ -653,73 +760,95 @@ function App() {
               </form>
             </div>
           </div>
-          <div className="glass-card" style={{ marginTop: '24px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
-              <h3><ShieldCheck size={20} className="text-primary"/> Vos Documents et Thèmes</h3>
-              <button className="btn-sm" onClick={refreshStudentWorkspace}>Actualiser les statuts</button>
-            </div>
-            
-            <div className="submission-grid">
-              <div className="submission-column">
-                <h4><FileText size={18}/> Thèmes Proposés</h4>
-                {studentThemes.length === 0 ? <p className="upload-hint">Aucun thème soumis.</p> : (
-                  <div className="compact-list">
-                    {studentThemes.map(t => (
-                      <div key={t.id} className="compact-item" onClick={() => setSubmissionDetail({ type: 'Thème', data: t })}>
-                        <div className="item-main">
-                          <span className="item-title">{t.intitule}</span>
-                          <span className={`badge ${t.statut === 'SOUMIS' ? 'pending' : t.statut.includes('REJETE') ? 'rejected' : 'approved'}`}>{t.statut}</span>
-                        </div>
-                        <div className="item-meta">Cliquez pour voir le suivi et les rapports</div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-              
-              <div className="submission-column">
-                <h4><FileCheck size={18}/> Documents Déposés</h4>
-                {studentDocuments.length === 0 ? <p className="upload-hint">Aucun document soumis.</p> : (
-                  <div className="compact-list">
-                    {studentDocuments.map(d => (
-                      <div key={d.id} className="compact-item" onClick={() => setSubmissionDetail({ type: 'Document', data: d })}>
-                        <div className="item-main">
-                          <span className="item-title">{d.titre}</span>
-                          <span className={`badge ${d.statut === 'SOUMIS' ? 'pending' : d.statut.includes('REJETE') ? 'rejected' : 'approved'}`}>{d.statut}</span>
-                        </div>
-                        <div className="item-meta">Cliquez pour voir le suivi et les rapports</div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
           </>
         )}
 
-        {currentChef && activeTab === 'en_attente' && (
+        {currentStudent && (activeTab === 'en_attente' || activeTab === 'valides') && (
+          <div className="glass-card" style={{ marginTop: '0' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
+              <h3><ShieldCheck size={20} className="text-primary"/> {activeTab === 'en_attente' ? 'Vos Soumissions en Cours de Traitement' : 'Décisions Administratives Finales'}</h3>
+              <button className="btn-sm" onClick={refreshStudentWorkspace}>Actualiser</button>
+            </div>
+            
+            <table className="data-table">
+              <thead><tr><th>Type</th><th>Intitulé</th><th>Date</th><th>Statut</th><th>Détails</th></tr></thead>
+              <tbody>
+                {[...studentThemes, ...studentDocuments]
+                  .filter(item => {
+                    const isFinalized = item.statut === 'VALIDE_FINAL' || item.statut === 'REJETE_FINAL';
+                    return activeTab === 'en_attente' ? !isFinalized : isFinalized;
+                  })
+                  .map((item, idx) => (
+                    <tr key={idx}>
+                      <td>{item.intitule ? 'Thème' : 'Document'}</td>
+                      <td>{item.intitule || item.titre}</td>
+                      <td>{item.dateCreation ? new Date(item.dateCreation).toLocaleDateString() : '-'}</td>
+                      <td>
+                        <span className={`badge ${
+                          item.statut === 'VALIDE_FINAL' ? 'approved' : 
+                          item.statut === 'REJETE_FINAL' ? 'rejected' : 'pending'
+                        }`}>
+                          {item.statut === 'VALIDE_FINAL' ? 'Accepté' : 
+                           item.statut === 'REJETE_FINAL' ? 'Refusé' : 
+                           item.statut === 'VALIDE_DA' || item.statut === 'REJETE_DA' ? 'En cours de transmission' :
+                           item.statut === 'VALIDE_CHEF' ? 'En attente Direction' : 'Soumis'}
+                        </span>
+                      </td>
+                      <td>
+                        <button className="btn-sm" onClick={() => setSubmissionDetail({ type: item.intitule ? 'Thème' : 'Document', data: item })}>Consulter</button>
+                      </td>
+                    </tr>
+                ))}
+              </tbody>
+            </table>
+            {([...studentThemes, ...studentDocuments].filter(item => {
+                const isFinalized = item.statut === 'VALIDE_FINAL' || item.statut === 'REJETE_FINAL';
+                return activeTab === 'en_attente' ? !isFinalized : isFinalized;
+            }).length === 0) && <p className="upload-hint">Aucun élément dans cette catégorie.</p>}
+          </div>
+        )}
+
+        {currentChef && (
           <div className="grid-cards" style={{ gridTemplateColumns: '1fr' }}>
             <div className="glass-card">
-              <h3>Thèmes En Attente (Département)</h3>
-              {chefThemes.filter(t => t.statut === 'SOUMIS').length === 0 ? <p className="upload-hint">Aucun thème n'est en attente.</p> : (
+              <h3>Gestion des Thèmes - {activeTab === 'en_attente' ? 'Proposés' : activeTab === 'valides' ? 'Approuvés par vous' : 'Rejetés par vous'}</h3>
+              {chefThemes.filter(t => {
+                if (activeTab === 'en_attente') return t.statut === 'SOUMIS';
+                if (activeTab === 'valides') return t.statut === 'VALIDE_CHEF' || t.statut === 'VALIDE_DA';
+                if (activeTab === 'rejetes') return t.statut === 'REJETE_CHEF';
+                return false;
+              }).length === 0 ? <p className="upload-hint">Aucun thème dans cette catégorie.</p> : (
                 <table className="data-table">
                   <thead><tr><th>Étudiant</th><th>Sujet</th><th>Statut</th><th>Action</th></tr></thead>
                   <tbody>
-                    {chefThemes.filter(t => t.statut === 'SOUMIS').map(t => (
+                    {chefThemes.filter(t => {
+                      if (activeTab === 'en_attente') return t.statut === 'SOUMIS';
+                      if (activeTab === 'valides') return t.statut === 'VALIDE_CHEF' || t.statut === 'VALIDE_DA';
+                      if (activeTab === 'rejetes') return t.statut === 'REJETE_CHEF';
+                      return false;
+                    }).map(t => (
                       <tr key={t.id}>
-                        <td>
-                          {t.etudiant?.prenom} {t.etudiant?.nom}
-                          <br/><small style={{color: 'var(--text-muted)'}}>{t.etudiant?.filiere} ({t.etudiant?.niveau})</small>
-                        </td>
+                        <td>{t.etudiant?.prenom} {t.etudiant?.nom} <br/><small style={{color: 'var(--text-muted)'}}>{t.etudiant?.filiere}</small></td>
                         <td>{t.intitule}</td>
-                        <td><span className={`badge pending`}>{t.statut}</span></td>
+                        <td><span className={`badge ${t.statut.includes('REJETE') ? 'rejected' : t.statut === 'SOUMIS' ? 'pending' : 'approved'}`}>{t.statut}</span></td>
                         <td>
                            <div className="action-btns">
-                             <button className="btn-sm approve" onClick={() => handleDecision(`/api/themes/${t.id}`, 'valider-chef', currentChef.id, refreshChefWorkspace)}>Valider</button>
-                             <button className="btn-sm reject" onClick={() => handleDecision(`/api/themes/${t.id}`, 'rejeter-chef', currentChef.id, refreshChefWorkspace)}>Rejeter</button>
+                             {activeTab === 'en_attente' && (
+                               <>
+                                 <button className="btn-sm approve" onClick={() => handleDecision(`/api/themes/${t.id}`, 'valider-chef', currentChef.id, refreshChefWorkspace)}>Valider</button>
+                                 <button className="btn-sm reject" onClick={() => handleDecision(`/api/themes/${t.id}`, 'rejeter-chef', currentChef.id, refreshChefWorkspace)}>Rejeter</button>
+                               </>
+                             )}
                              <button className="btn-sm" onClick={() => handlePlagiarismCheck('THEME', t.etudiant.id, null, t.id)}>Plagiat IA</button>
-                           </div>
+                            {(t.statut === 'VALIDE_DA' || t.statut === 'REJETE_DA') && (
+                                <>
+                                <button className="btn-sm" style={{ backgroundColor: 'var(--primary)', opacity: 0.8 }} onClick={() => handleDownloadRapportPDF(t.rapportDA, `${t.etudiant?.prenom} ${t.etudiant?.nom}`, t.intitule)}>
+                                  <FileText size={14} /> Rapport DA
+                                </button>
+                                <button className="btn-sm approve" style={{ backgroundColor: 'var(--secondary)' }} onClick={() => handleDecision(`/api/themes/${t.id}`, 'transmettre', currentChef.id, refreshChefWorkspace, t)}>Transmettre (Rapport Final)</button>
+                                </>
+                            )}
+                            </div>
                         </td>
                       </tr>
                     ))}
@@ -727,26 +856,46 @@ function App() {
                 </table>
               )}
             </div>
+            
             <div className="glass-card">
-              <h3>Documents du Département (En Attente)</h3>
-              {chefDocuments.filter(d => d.statut === 'SOUMIS').length === 0 ? <p className="upload-hint">Aucun document soumis.</p> : (
+              <h3>Gestion des Documents - {activeTab === 'en_attente' ? 'Déposés' : activeTab === 'valides' ? 'Validés' : 'Rejetés'}</h3>
+              {chefDocuments.filter(d => {
+                if (activeTab === 'en_attente') return d.statut === 'SOUMIS';
+                if (activeTab === 'valides') return d.statut === 'VALIDE_CHEF' || d.statut === 'VALIDE_DA';
+                if (activeTab === 'rejetes') return d.statut === 'REJETE_CHEF';
+                return false;
+              }).length === 0 ? <p className="upload-hint">Aucun document dans cette catégorie.</p> : (
                 <table className="data-table">
                   <thead><tr><th>Étudiant</th><th>Titre</th><th>Statut</th><th>Action</th></tr></thead>
                   <tbody>
-                    {chefDocuments.filter(d => d.statut === 'SOUMIS').map(d => (
+                    {chefDocuments.filter(d => {
+                        if (activeTab === 'en_attente') return d.statut === 'SOUMIS';
+                        if (activeTab === 'valides') return d.statut === 'VALIDE_CHEF' || d.statut === 'VALIDE_DA';
+                        if (activeTab === 'rejetes') return d.statut === 'REJETE_CHEF';
+                        return false;
+                    }).map(d => (
                       <tr key={d.id}>
-                        <td>
-                          {d.etudiant?.prenom} {d.etudiant?.nom}
-                          <br/><small style={{color: 'var(--text-muted)'}}>{d.etudiant?.filiere} ({d.etudiant?.niveau})</small>
-                        </td>
+                        <td>{d.etudiant?.prenom} {d.etudiant?.nom} <br/><small style={{color: 'var(--text-muted)'}}>{d.etudiant?.filiere}</small></td>
                         <td>{d.titre}</td>
-                        <td><span className={`badge pending`}>{d.statut}</span></td>
+                        <td><span className={`badge ${d.statut.includes('REJETE') ? 'rejected' : d.statut === 'SOUMIS' ? 'pending' : 'approved'}`}>{d.statut}</span></td>
                         <td>
                           <div className="action-btns">
-                            <button className="btn-sm" onClick={() => handleDownloadDocument(d)} title="Télécharger le contenu textuel"><FileDown size={14} /></button>
-                            <button className="btn-sm approve" onClick={() => handleDecision(`/api/documents/${d.id}`, 'valider-chef', currentChef.id, refreshChefWorkspace)}>Valider</button>
-                            <button className="btn-sm reject" onClick={() => handleDecision(`/api/documents/${d.id}`, 'rejeter-chef', currentChef.id, refreshChefWorkspace)}>Rejeter</button>
-                            <button className="btn-sm" onClick={() => handlePlagiarismCheck('DOCUMENT', d.etudiant.id, d.id, null)}>Vérifier Plagiat</button>
+                            <button className="btn-sm" onClick={() => handleDownloadDocument(d)}><FileDown size={14} /></button>
+                            {activeTab === 'en_attente' && (
+                              <>
+                                <button className="btn-sm approve" onClick={() => handleDecision(`/api/documents/${d.id}`, 'valider-chef', currentChef.id, refreshChefWorkspace)}>Valider</button>
+                                <button className="btn-sm reject" onClick={() => handleDecision(`/api/documents/${d.id}`, 'rejeter-chef', currentChef.id, refreshChefWorkspace)}>Rejeter</button>
+                              </>
+                            )}
+                            <button className="btn-sm" onClick={() => handlePlagiarismCheck('DOCUMENT', d.etudiant.id, d.id, null)}>Plagiat IA</button>
+                            {(d.statut === 'VALIDE_DA' || d.statut === 'REJETE_DA') && (
+                                <>
+                                <button className="btn-sm" style={{ backgroundColor: 'var(--primary)', opacity: 0.8 }} onClick={() => handleDownloadRapportPDF(d.rapportDA, `${d.etudiant?.prenom} ${d.etudiant?.nom}`, d.titre)}>
+                                  <FileText size={14} /> Rapport DA
+                                </button>
+                                <button className="btn-sm approve" style={{ backgroundColor: 'var(--secondary)' }} onClick={() => handleDecision(`/api/documents/${d.id}`, 'transmettre', currentChef.id, refreshChefWorkspace, d)}>Transmettre (Rapport Final)</button>
+                                </>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -757,6 +906,7 @@ function App() {
             </div>
           </div>
         )}
+
 
         {currentChef && activeTab === 'historique' && (
           <div className="grid-cards" style={{ gridTemplateColumns: '1fr' }}>
@@ -804,27 +954,44 @@ function App() {
           </div>
         )}
 
-        {currentDA && activeTab === 'en_attente' && (
+        {currentDA && (
           <div className="grid-cards" style={{ gridTemplateColumns: '1fr' }}>
             <div className="glass-card">
-              <h3>Thèmes En Attente (Direction)</h3>
-              {daThemes.filter(t => t.statut === 'VALIDE_CHEF').length === 0 ? <p className="upload-hint">Aucun thème disponible pour la validation finale.</p> : (
+              <h3>Gestion Globale Thèmes - {activeTab === 'en_attente' ? 'À Valider' : activeTab === 'valides' ? 'Approuvés' : 'Rejetés'}</h3>
+              {daThemes.filter(t => {
+                if (activeTab === 'en_attente') return t.statut === 'VALIDE_CHEF' || t.statut === 'REJETE_CHEF';
+                if (activeTab === 'valides') return t.statut === 'VALIDE_DA';
+                if (activeTab === 'rejetes') return t.statut === 'REJETE_DA';
+                return false;
+              }).length === 0 ? <p className="upload-hint">Aucun thème dans cette catégorie.</p> : (
                 <table className="data-table">
-                  <thead><tr><th>Étudiant</th><th>Sujet</th><th>Rapport Chef</th><th>Statut Final</th><th>Action Finale</th></tr></thead>
+                  <thead><tr><th>Étudiant</th><th>Sujet</th><th>Rapport Chef</th><th>Statut</th><th>Action Finale</th></tr></thead>
                   <tbody>
-                    {daThemes.filter(t => t.statut === 'VALIDE_CHEF').map(t => (
+                    {daThemes.filter(t => {
+                      if (activeTab === 'en_attente') return t.statut === 'VALIDE_CHEF' || t.statut === 'REJETE_CHEF';
+                      if (activeTab === 'valides') return t.statut === 'VALIDE_DA';
+                      if (activeTab === 'rejetes') return t.statut === 'REJETE_DA';
+                      return false;
+                    }).map(t => (
                       <tr key={t.id}>
-                        <td>
-                          {t.etudiant?.prenom} {t.etudiant?.nom}
-                          <br/><small style={{color: 'var(--text-muted)'}}>{t.etudiant?.filiere} ({t.etudiant?.niveau})</small>
-                        </td>
+                        <td>{t.etudiant?.prenom} {t.etudiant?.nom} <br/><small style={{color: 'var(--text-muted)'}}>{t.etudiant?.filiere}</small></td>
                         <td>{t.intitule}</td>
-                        <td style={{ maxWidth: '200px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={t.rapportChef}>{t.rapportChef || '-'}</td>
-                        <td><span className={`badge pending`}>{t.statut}</span></td>
+                        <td style={{ maxWidth: '200px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={t.rapportChef}>
+                          {t.rapportChef ? (
+                            <button className="btn-link" onClick={() => handleDownloadRapportPDF(t.rapportChef, `${t.etudiant?.prenom} ${t.etudiant?.nom}`, t.intitule)} style={{ fontSize: '0.85em', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                              <FileDown size={14} /> Télécharger
+                            </button>
+                          ) : '-'}
+                        </td>
+                        <td><span className={`badge ${t.statut.includes('REJETE') ? 'rejected' : t.statut === 'VALIDE_DA' ? 'approved' : 'pending'}`}>{t.statut}</span></td>
                         <td>
                           <div className="action-btns">
-                            <button className="btn-sm approve" onClick={() => handleDecision(`/api/themes/${t.id}`, 'valider-da', currentDA.id, refreshDaWorkspace)}>Approuver</button>
-                            <button className="btn-sm reject" onClick={() => handleDecision(`/api/themes/${t.id}`, 'rejeter-da', currentDA.id, refreshDaWorkspace)}>Rejeter</button>
+                            {activeTab === 'en_attente' && (
+                              <>
+                                <button className="btn-sm approve" onClick={() => handleDecision(`/api/themes/${t.id}`, 'valider-da', currentDA.id, refreshDaWorkspace)}>Approuver</button>
+                                <button className="btn-sm reject" onClick={() => handleDecision(`/api/themes/${t.id}`, 'rejeter-da', currentDA.id, refreshDaWorkspace)}>Rejeter</button>
+                              </>
+                            )}
                             <button className="btn-sm" onClick={() => handlePlagiarismCheck('THEME', t.etudiant.id, null, t.id)}>Plagiat IA</button>
                           </div>
                         </td>
@@ -834,73 +1001,45 @@ function App() {
                 </table>
               )}
             </div>
-            <div className="glass-card">
-              <h3>Documents En Attente (Direction)</h3>
-              {daDocuments.filter(d => d.statut === 'VALIDE_CHEF').length === 0 ? <p className="upload-hint">Aucun document en attente.</p> : (
-                <table className="data-table">
-                  <thead><tr><th>Étudiant</th><th>Titre</th><th>Rapport Chef</th><th>Statut Final</th><th>Action Finale</th></tr></thead>
-                  <tbody>
-                    {daDocuments.filter(d => d.statut === 'VALIDE_CHEF').map(d => (
-                      <tr key={d.id}>
-                        <td>
-                          {d.etudiant?.prenom} {d.etudiant?.nom}
-                          <br/><small style={{color: 'var(--text-muted)'}}>{d.etudiant?.filiere} ({d.etudiant?.niveau})</small>
-                        </td>
-                        <td>{d.titre}</td>
-                        <td style={{ maxWidth: '200px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={d.rapportChef}>{d.rapportChef || '-'}</td>
-                        <td><span className={`badge pending`}>{d.statut}</span></td>
-                        <td>
-                          <div className="action-btns">
-                            <button className="btn-sm" onClick={() => handleDownloadDocument(d)} title="Télécharger"><FileDown size={14} /></button>
-                            <button className="btn-sm approve" onClick={() => handleDecision(`/api/documents/${d.id}`, 'valider-da', currentDA.id, refreshDaWorkspace)}>Approuver Document</button>
-                            <button className="btn-sm reject" onClick={() => handleDecision(`/api/documents/${d.id}`, 'rejeter-da', currentDA.id, refreshDaWorkspace)}>Rejeter Document</button>
-                            <button className="btn-sm" onClick={() => handlePlagiarismCheck('DOCUMENT', d.etudiant.id, d.id, null)}>Vérifier Plagiat</button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          </div>
-        )}
 
-        {currentDA && activeTab === 'historique' && (
-          <div className="grid-cards" style={{ gridTemplateColumns: '1fr' }}>
             <div className="glass-card">
-              <h3>Historique des Thèmes</h3>
-              {daThemes.filter(t => t.statut !== 'VALIDE_CHEF').length === 0 ? <p className="upload-hint">Aucun historique.</p> : (
+              <h3>Gestion Globale Documents - {activeTab === 'en_attente' ? 'À Valider' : activeTab === 'valides' ? 'Validés' : 'Rejetés'}</h3>
+              {daDocuments.filter(d => {
+                if (activeTab === 'en_attente') return d.statut === 'VALIDE_CHEF' || d.statut === 'REJETE_CHEF';
+                if (activeTab === 'valides') return d.statut === 'VALIDE_DA';
+                if (activeTab === 'rejetes') return d.statut === 'REJETE_DA';
+                return false;
+              }).length === 0 ? <p className="upload-hint">Aucun document dans cette catégorie.</p> : (
                 <table className="data-table">
-                  <thead><tr><th>Étudiant</th><th>Sujet</th><th>Statut</th><th>Action</th></tr></thead>
+                  <thead><tr><th>Étudiant</th><th>Titre</th><th>Rapport Chef</th><th>Statut</th><th>Action</th></tr></thead>
                   <tbody>
-                    {daThemes.filter(t => t.statut !== 'VALIDE_CHEF').map(t => (
-                      <tr key={t.id}>
-                        <td>{t.etudiant?.prenom} {t.etudiant?.nom} <br/><small style={{color: 'var(--text-muted)'}}>{t.etudiant?.filiere}</small></td>
-                        <td>{t.intitule}</td>
-                        <td><span className={`badge ${t.statut.includes('REJETE') ? 'rejected' : 'approved'}`}>{t.statut}</span></td>
-                        <td><button className="btn-sm" onClick={() => handlePlagiarismCheck('THEME', t.etudiant.id, null, t.id)}>Vérifier Plagiat</button></td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-            <div className="glass-card">
-              <h3>Historique des Documents</h3>
-              {daDocuments.filter(d => d.statut !== 'VALIDE_CHEF').length === 0 ? <p className="upload-hint">Aucun historique de documents.</p> : (
-                <table className="data-table">
-                  <thead><tr><th>Étudiant</th><th>Titre</th><th>Statut</th><th>Action</th></tr></thead>
-                  <tbody>
-                    {daDocuments.filter(d => d.statut !== 'VALIDE_CHEF').map(d => (
+                    {daDocuments.filter(d => {
+                      if (activeTab === 'en_attente') return d.statut === 'VALIDE_CHEF' || d.statut === 'REJETE_CHEF';
+                      if (activeTab === 'valides') return d.statut === 'VALIDE_DA';
+                      if (activeTab === 'rejetes') return d.statut === 'REJETE_DA';
+                      return false;
+                    }).map(d => (
                       <tr key={d.id}>
                         <td>{d.etudiant?.prenom} {d.etudiant?.nom} <br/><small style={{color: 'var(--text-muted)'}}>{d.etudiant?.filiere}</small></td>
                         <td>{d.titre}</td>
-                        <td><span className={`badge ${d.statut.includes('REJETE') ? 'rejected' : 'approved'}`}>{d.statut}</span></td>
+                        <td style={{ maxWidth: '200px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={d.rapportChef}>
+                          {d.rapportChef ? (
+                            <button className="btn-link" onClick={() => handleDownloadRapportPDF(d.rapportChef, `${d.etudiant?.prenom} ${d.etudiant?.nom}`, d.titre)} style={{ fontSize: '0.85em', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                              <FileDown size={14} /> Télécharger
+                            </button>
+                          ) : '-'}
+                        </td>
+                        <td><span className={`badge ${d.statut.includes('REJETE') ? 'rejected' : d.statut === 'VALIDE_DA' ? 'approved' : 'pending'}`}>{d.statut}</span></td>
                         <td>
                           <div className="action-btns">
                             <button className="btn-sm" onClick={() => handleDownloadDocument(d)}><FileDown size={14} /></button>
-                            <button className="btn-sm" onClick={() => handlePlagiarismCheck('DOCUMENT', d.etudiant.id, d.id, null)}>Vérifier Plagiat</button>
+                            {activeTab === 'en_attente' && (
+                              <>
+                                <button className="btn-sm approve" onClick={() => handleDecision(`/api/documents/${d.id}`, 'valider-da', currentDA.id, refreshDaWorkspace)}>Approuver</button>
+                                <button className="btn-sm reject" onClick={() => handleDecision(`/api/documents/${d.id}`, 'rejeter-da', currentDA.id, refreshDaWorkspace)}>Rejeter</button>
+                              </>
+                            )}
+                            <button className="btn-sm" onClick={() => handlePlagiarismCheck('DOCUMENT', d.etudiant.id, d.id, null)}>Plagiat IA</button>
                           </div>
                         </td>
                       </tr>
@@ -930,22 +1069,22 @@ function App() {
               <div className="verification-results">
                 <div style={{ display: 'flex', justifyContent: 'space-between', padding: '12px 16px', backgroundColor: 'rgba(255,255,255,0.03)', borderRadius: '8px', marginBottom: '8px' }}>
                   <span style={{ fontWeight: 500 }}>Base de données Locale :</span>
-                  <span className={`badge ${verificationModal.data.scorePlagiatLocal > 30 ? 'rejected' : 'approved'}`}>{verificationModal.data.scorePlagiatLocal.toFixed(1)}% de similarité</span>
+                  <span className={`badge ${(verificationModal.data.scorePlagiatLocal || 0) > 30 ? 'rejected' : 'approved'}`}>{(verificationModal.data.scorePlagiatLocal || 0).toFixed(1)}% de similarité</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', padding: '12px 16px', backgroundColor: 'rgba(255,255,255,0.03)', borderRadius: '8px', marginBottom: '8px' }}>
                   <span style={{ fontWeight: 500 }}>Recherche Internet :</span>
-                  <span className={`badge ${verificationModal.data.scorePlagiatInternet > 15 ? 'rejected' : 'approved'}`}>{verificationModal.data.scorePlagiatInternet.toFixed(1)}% trouvé sur le web</span>
+                  <span className={`badge ${(verificationModal.data.scorePlagiatInternet || 0) > 15 ? 'rejected' : 'approved'}`}>{(verificationModal.data.scorePlagiatInternet || 0).toFixed(1)}% trouvé sur le web</span>
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', padding: '12px 16px', backgroundColor: 'rgba(255,255,255,0.03)', borderRadius: '8px', marginBottom: '8px' }}>
                   <span style={{ fontWeight: 500 }}>Probabilité Génération IA :</span>
-                  <span className={`badge ${verificationModal.data.scorePlagiatIA > 50 ? 'rejected' : verificationModal.data.scorePlagiatIA > 30 ? 'pending' : 'approved'}`}>{verificationModal.data.scorePlagiatIA.toFixed(1)}% (IA probable)</span>
+                  <span className={`badge ${(verificationModal.data.scorePlagiatIA || 0) > 50 ? 'rejected' : (verificationModal.data.scorePlagiatIA || 0) > 30 ? 'pending' : 'approved'}`}>{(verificationModal.data.scorePlagiatIA || 0).toFixed(1)}% (IA probable)</span>
                 </div>
 
-                {verificationModal.data.rapport?.listesSources && JSON.parse(verificationModal.data.rapport.listesSources).length > 0 && (
+                {verificationModal.data.rapport?.listesSources && (
                   <div style={{ marginTop: '20px' }}>
                     <h4 style={{ fontSize: '0.9em', marginBottom: '10px', color: 'var(--primary)' }}>Sources Internet Identifiées :</h4>
                     <div style={{ maxHeight: '150px', overflowY: 'auto', paddingRight: '4px' }}>
-                      {JSON.parse(verificationModal.data.rapport.listesSources).map((source, idx) => (
+                      {JSON.parse(verificationModal.data.rapport.listesSources || '[]').map((source, idx) => (
                         <div key={idx} style={{ padding: '8px', borderLeft: '2px solid var(--primary)', backgroundColor: 'rgba(255,255,255,0.02)', marginBottom: '6px', fontSize: '0.8em' }}>
                           <div style={{ fontWeight: '500', marginBottom: '2px' }}>{source.pageTitle}</div>
                           <a href={source.url} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--primary)', textDecoration: 'none', wordBreak: 'break-all', opacity: 0.8 }}>{source.url}</a>
@@ -975,7 +1114,10 @@ function App() {
         <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.6)', backdropFilter: 'blur(3px)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <div className="glass-card" style={{ width: '90%', maxWidth: '500px', backgroundColor: 'var(--card-bg)', border: '1px solid var(--border-color)', borderRadius: '12px', padding: '24px', boxShadow: '0 8px 32px rgba(0,0,0,0.2)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', borderBottom: '1px solid var(--border-color)', paddingBottom: '10px' }}>
-              <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}><FileCheck className="text-primary"/> Génération de Rapport</h3>
+              <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <FileCheck className="text-primary"/> 
+                {decisionModal.action === 'transmettre' ? 'Transmission du Rapport Final' : 'Génération de Rapport'}
+              </h3>
               <button className="btn-link" style={{ padding: '4px' }} type="button" onClick={() => setDecisionModal({ open: false })}><XCircle size={24} color="var(--text-muted)" /></button>
             </div>
             
@@ -1012,7 +1154,10 @@ function App() {
 
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px' }}>
                 <button type="button" className="btn-link" onClick={() => setDecisionModal({ open: false })}>Annuler</button>
-                <button type="submit" className="btn-primary" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><CheckCircle size={18}/> Soumettre & Sceller</button>
+                <button type="submit" className="btn-primary" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <CheckCircle size={18}/> 
+                  {decisionModal.action === 'transmettre' ? 'Valider & Transmettre' : 'Soumettre & Sceller'}
+                </button>
               </div>
             </form>
           </div>
@@ -1046,19 +1191,32 @@ function App() {
               </div>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginTop: '10px' }}>
-                <div style={{ padding: '16px', backgroundColor: 'rgba(255,255,255,0.03)', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
-                  <h4 style={{ fontSize: '0.9em', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}><ShieldCheck size={16} className="text-primary"/> Évaluation du Département</h4>
-                  <p style={{ fontSize: '0.9em', whiteSpace: 'pre-wrap', color: submissionDetail.data.rapportChef ? 'inherit' : 'var(--text-muted)' }}>
-                    {submissionDetail.data.rapportChef || "En attente d'évaluation par le Chef de Département."}
-                  </p>
-                </div>
+                {submissionDetail.data.statut.includes('FINAL') ? (
+                  <>
+                    <div style={{ padding: '16px', backgroundColor: 'rgba(255,255,255,0.03)', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+                      <h4 style={{ fontSize: '0.9em', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}><ShieldCheck size={16} className="text-primary"/> Rapport de Décision Finale</h4>
+                      <p style={{ fontSize: '0.9em', whiteSpace: 'pre-wrap' }}>
+                        {submissionDetail.data.rapportFinal || "Aucun commentaire final."}
+                      </p>
+                      <button className="btn-sm" style={{ marginTop: '10px' }} onClick={() => handleDownloadRapportPDF(submissionDetail.data.rapportFinal, `${submissionDetail.data.etudiant?.prenom} ${submissionDetail.data.etudiant?.nom}`, submissionDetail.data.intitule || submissionDetail.data.titre)}>
+                        Télécharger Rapport Officiel
+                      </button>
+                    </div>
 
-                <div style={{ padding: '16px', backgroundColor: 'rgba(255,255,255,0.03)', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
-                  <h4 style={{ fontSize: '0.9em', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}><CheckCircle size={16} className="text-secondary" style={{color: 'var(--success)'}}/> Validation Direction</h4>
-                  <p style={{ fontSize: '0.9em', whiteSpace: 'pre-wrap', color: submissionDetail.data.rapportDA ? 'inherit' : 'var(--text-muted)' }}>
-                    {submissionDetail.data.rapportDA || "Le document n'a pas encore été transmis à la Direction Adjointe."}
-                  </p>
-                </div>
+                    <details style={{ marginTop: '10px', cursor: 'pointer' }}>
+                      <summary style={{ fontSize: '0.85em', color: 'var(--text-muted)' }}>Historique des évaluations internes</summary>
+                      <div style={{ marginTop: '8px', paddingLeft: '12px', borderLeft: '2px solid var(--border-color)', fontSize: '0.85em', color: 'var(--text-muted)' }}>
+                        <p><strong>Dpt :</strong> {submissionDetail.data.rapportChef || 'N/A'}</p>
+                        <p><strong>DA :</strong> {submissionDetail.data.rapportDA || 'N/A'}</p>
+                      </div>
+                    </details>
+                  </>
+                ) : (
+                  <div style={{ padding: '24px', textAlign: 'center', backgroundColor: 'rgba(255,255,255,0.03)', borderRadius: '8px', border: '1px dashed var(--border-color)' }}>
+                    <Clock size={32} style={{ margin: '0 auto 12px', opacity: 0.5 }} />
+                    <p style={{ color: 'var(--text-muted)' }}>Votre dossier est en cours d'étude par le département et la direction. Les rapports seront disponibles ici après validation finale.</p>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -1092,6 +1250,31 @@ function App() {
             </div>
           ))}
         </div>
+        {analysisProgress.active && (
+          <div className="modal-overlay" style={{ zIndex: 11000, background: 'rgba(0,0,0,0.7)', backdropFilter: 'blur(8px)' }}>
+            <div className="modal-content glass-card" style={{ maxWidth: '600px', padding: '3rem', textAlign: 'center' }}>
+              <div className="progress-header" style={{ flexDirection: 'column', gap: '1.5rem' }}>
+                <div className="icon-pulse" style={{ background: 'var(--primary)', padding: '1.5rem', borderRadius: '50%', color: 'white' }}>
+                  <Loader2 className="spinner" size={48} />
+                </div>
+                <h2 style={{ fontSize: '1.8rem', fontWeight: '700' }}>Analyse Poly-Algorithmique</h2>
+                <p className="subtitle" style={{ color: 'var(--text-muted)' }}>Veuillez patienter pendant que nous sécurisons votre dépôt via Internet, la base locale et les détecteurs d'IA.</p>
+                <span className="badge pending" style={{ fontSize: '1.2rem', padding: '8px 20px' }}>{analysisProgress.progress}% terminé</span>
+              </div>
+              <div className="progress-track" style={{ height: '16px', marginTop: '1rem' }}>
+                <div className="progress-fill" style={{ width: `${analysisProgress.progress}%` }}></div>
+              </div>
+              <p className="progress-message" style={{ marginTop: '1rem', fontWeight: '500', minHeight: '1.4rem' }}>{analysisProgress.message}</p>
+              
+              <div className="alert-box info" style={{ marginTop: '2rem', padding: '1rem', background: 'rgba(59, 130, 246, 0.1)', borderRadius: '12px', border: '1px solid rgba(59, 130, 246, 0.2)' }}>
+                <p style={{ fontSize: '0.85rem', color: 'var(--primary)' }}>
+                  <ShieldCheck size={14} style={{ marginRight: '6px' }} />
+                  Cette opération peut prendre jusqu'à une minute pour garantir une précision maximale.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
       </main>
     </div>
   )

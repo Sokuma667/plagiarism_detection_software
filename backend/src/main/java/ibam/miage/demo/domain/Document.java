@@ -30,7 +30,7 @@ public class Document {
     @Column(nullable = false)
     private boolean validePourComparaison = false;
 
-    @ManyToOne(optional = false)
+    @ManyToOne(optional = true)
     @JoinColumn(name = "etudiant_id")
     private Etudiant etudiant;
 

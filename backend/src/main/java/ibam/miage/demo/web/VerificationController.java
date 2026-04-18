@@ -76,12 +76,15 @@ public class VerificationController {
         verification.setRapport(rapport);
 
         // On sauvegarde d'abord pour avoir un ID (utile pour les logs et le rapport)
+        verification.setStatutAnalyse("PROCESSING");
+        verification.setProgression(0);
+        verification.setMessageStatus("Démarrage de l'analyse...");
         verification = verificationRepository.save(verification);
 
-        // Lancer l'analyse complète (Locale + IA + Internet)
+        // Lancer l'analyse complète (Locale + IA + Internet) en ARRIÈRE-PLAN
         verificationService.effectuerAnalyseComplete(verification);
 
-        return verificationRepository.save(verification);
+        return verification;
     }
 
     @GetMapping

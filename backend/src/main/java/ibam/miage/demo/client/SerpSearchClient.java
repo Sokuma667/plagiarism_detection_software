@@ -13,8 +13,10 @@ import org.springframework.web.util.UriComponentsBuilder;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
+
 
 @Component
 @Slf4j
@@ -30,17 +32,18 @@ public class SerpSearchClient {
      * Recherche des pages web via SerpAPI.
      * Les résultats sont mis en cache pour optimiser les quotas.
      */
-    @Cacheable(value = "serp-search-results", key = "#query")
-    public List<SearchResult> search(String query) {
+    @Cacheable(value = "serp-search-results", key = "#chunk")
+    public List<SearchResult> search(String chunk) {
         try {
-            String shortQuery = query.length() > 60 ? query.substring(0, 60) : query;
-            String encodedQuery = URLEncoder.encode("\"" + shortQuery + "\"", StandardCharsets.UTF_8);
+            String smartQuery = buildSmartQuery(chunk);
+            String encodedQuery = URLEncoder.encode(smartQuery, StandardCharsets.UTF_8);
 
-            log.info("🔍 Recherche SerpAPI pour: {}", shortQuery);
+            log.info("🔍 Recherche SerpAPI pour: {}", smartQuery);
             
             String url = "https://serpapi.com/search?q=" + encodedQuery + 
                          "&api_key=" + serpApiKey + 
                          "&num=5&hl=fr&engine=google";
+
 
             SerpApiResponse response = webClient.get()
                     .uri(url)
@@ -58,6 +61,13 @@ public class SerpSearchClient {
             response.getOrganicResults().forEach(r -> log.info("  → {}", r.getLink()));
 
             return response.getOrganicResults().stream()
+                    .filter(item -> {
+                        String link = item.getLink().toLowerCase();
+                        return !link.endsWith(".pdf") && 
+                               !link.endsWith(".docx") && 
+                               !link.endsWith(".pptx") && 
+                               !link.contains("/reel/");
+                    })
                     .map(item -> SearchResult.builder()
                             .url(item.getLink())
                             .title(item.getTitle())
@@ -70,4 +80,28 @@ public class SerpSearchClient {
             return List.of();
         }
     }
+
+
+    private String buildSmartQuery(String chunk) {
+
+        if (chunk == null || chunk.isBlank()) return "";
+        
+        String[] words = chunk.split("\\s+");
+        
+        // Si le chunk est court (moins de 12 mots) -> recherche exacte entre guillemets
+        if (words.length <= 12) {
+            return "\"" + chunk.trim() + "\"";
+        }
+        
+        // Si le chunk est long -> extraire une phrase clé significative du milieu
+        // On prend 10 mots au milieu pour maximiser les chances de hit sans être trop spécifique
+        int middle = words.length / 2;
+        int start = Math.max(0, middle - 5);
+        int end = Math.min(words.length, middle + 5);
+        
+        String keyPhrase = String.join(" ", Arrays.copyOfRange(words, start, end));
+        
+        return "\"" + keyPhrase + "\"";
+    }
 }
+

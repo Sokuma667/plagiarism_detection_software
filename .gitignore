@@ -1,0 +1,8 @@
+rapport/
+*.pdf
+python-service/models/
+python-service/__pycache__/
+python-service/*.bin
+python-service/.venv/
+backend/startup.log
+backend/startup_with_env.log

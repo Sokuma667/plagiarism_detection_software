@@ -104,6 +104,13 @@
 			<version>1.17.2</version>
 		</dependency>
 
+		<!-- PDFBox pour extraction de texte -->
+		<dependency>
+			<groupId>org.apache.pdfbox</groupId>
+			<artifactId>pdfbox</artifactId>
+			<version>3.0.1</version>
+		</dependency>
+
 		<!-- Lombok -->
 		<dependency>
 			<groupId>org.projectlombok</groupId>

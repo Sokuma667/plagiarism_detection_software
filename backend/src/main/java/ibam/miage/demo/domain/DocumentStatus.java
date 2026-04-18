@@ -7,5 +7,6 @@ public enum DocumentStatus {
     REJETE_DA,
     VALIDE_DA,
     VALIDE_FINAL,
-    REJETE_FINAL
+    REJETE_FINAL,
+    VALIDE
 }

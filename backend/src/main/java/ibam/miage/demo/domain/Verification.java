@@ -24,6 +24,12 @@ public class Verification {
     private Double scorePlagiatIA;
 
     private Double scorePlagiatInternet;
+    
+    private String statutAnalyse = "PENDING";
+    
+    private Integer progression = 0;
+    
+    private String messageStatus = "";
 
     @JsonIgnore
     @ManyToOne(optional = false)
@@ -113,5 +119,29 @@ public class Verification {
 
     public void setRapport(Rapport rapport) {
         this.rapport = rapport;
+    }
+
+    public String getStatutAnalyse() {
+        return statutAnalyse;
+    }
+
+    public void setStatutAnalyse(String statutAnalyse) {
+        this.statutAnalyse = statutAnalyse;
+    }
+
+    public Integer getProgression() {
+        return progression;
+    }
+
+    public void setProgression(Integer progression) {
+        this.progression = progression;
+    }
+
+    public String getMessageStatus() {
+        return messageStatus;
+    }
+
+    public void setMessageStatus(String messageStatus) {
+        this.messageStatus = messageStatus;
     }
 }
