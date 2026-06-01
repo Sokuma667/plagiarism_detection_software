@@ -6,6 +6,8 @@ public record CreateVerificationRequest(
         Long etudiantId,
         VerificationType typeAnalyse,
         Long documentId,
-        Long themeId
+        Long themeId,
+        String titre,
+        String contenuBrut
 ) {
 }

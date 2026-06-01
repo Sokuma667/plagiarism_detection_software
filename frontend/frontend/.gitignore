@@ -23,5 +23,3 @@ dist-ssr
 *.sln
 *.sw?
 
-python-service/venv
-backend/rapport

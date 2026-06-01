@@ -31,6 +31,11 @@ public class Verification {
     
     private String messageStatus = "";
 
+    private String titre;
+
+    @Column(columnDefinition = "LONGTEXT")
+    private String contenuBrut;
+
     @JsonIgnore
     @ManyToOne(optional = false)
     @JoinColumn(name = "etudiant_id")
@@ -143,5 +148,21 @@ public class Verification {
 
     public void setMessageStatus(String messageStatus) {
         this.messageStatus = messageStatus;
+    }
+
+    public String getTitre() {
+        return titre;
+    }
+
+    public void setTitre(String titre) {
+        this.titre = titre;
+    }
+
+    public String getContenuBrut() {
+        return contenuBrut;
+    }
+
+    public void setContenuBrut(String contenuBrut) {
+        this.contenuBrut = contenuBrut;
     }
 }

@@ -51,18 +51,18 @@ public class VerificationController {
 
         double scoreLocal = 0.0;
 
-        if (request.typeAnalyse() == VerificationType.DOCUMENT) {
-            if (request.documentId() == null) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "documentId est obligatoire pour un document");
-            }
+        if (request.titre() != null) {
+            verification.setTitre(request.titre());
+        }
+        if (request.contenuBrut() != null) {
+            verification.setContenuBrut(request.contenuBrut());
+        }
+
+        if (request.documentId() != null) {
             Document document = documentRepository.findById(request.documentId())
                     .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "document introuvable"));
             verification.setDocument(document);
-
-        } else if (request.typeAnalyse() == VerificationType.THEME) {
-            if (request.themeId() == null) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "themeId est obligatoire pour un theme");
-            }
+        } else if (request.themeId() != null) {
             Theme theme = themeRepository.findById(request.themeId())
                     .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "theme introuvable"));
             verification.setTheme(theme);

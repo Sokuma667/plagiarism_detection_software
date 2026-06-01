@@ -32,13 +32,13 @@ public class SerpSearchClient {
      * Recherche des pages web via SerpAPI.
      * Les résultats sont mis en cache pour optimiser les quotas.
      */
-    @Cacheable(value = "serp-search-results", key = "#chunk")
-    public List<SearchResult> search(String chunk) {
+    @Cacheable(value = "serp-search-results", key = "#query")
+    public List<SearchResult> search(String query) {
         try {
-            String smartQuery = buildSmartQuery(chunk);
-            String encodedQuery = URLEncoder.encode(smartQuery, StandardCharsets.UTF_8);
+            // La requête est déjà formatée dans InternetPlagiarismService, pas besoin d'ajouter des guillemets
+            String encodedQuery = URLEncoder.encode(query, StandardCharsets.UTF_8);
 
-            log.info("🔍 Recherche SerpAPI pour: {}", smartQuery);
+            log.info("🔍 Recherche SerpAPI pour: {}", query);
             
             String url = "https://serpapi.com/search?q=" + encodedQuery + 
                          "&api_key=" + serpApiKey + 
@@ -62,11 +62,21 @@ public class SerpSearchClient {
 
             return response.getOrganicResults().stream()
                     .filter(item -> {
+                        if (item.getLink() == null || item.getTitle() == null || item.getSnippet() == null) return false;
+                        if (item.getSnippet().isBlank() || item.getSnippet().length() < 40) return false;
                         String link = item.getLink().toLowerCase();
-                        return !link.endsWith(".pdf") && 
-                               !link.endsWith(".docx") && 
-                               !link.endsWith(".pptx") && 
-                               !link.contains("/reel/");
+                        // Exclure les fichiers non-HTML et les sitemaps/flux
+                        return !link.endsWith(".xml")
+                            && !link.endsWith(".docx")
+                            && !link.endsWith(".pptx")
+                            && !link.endsWith(".rss")
+                            && !link.endsWith(".atom")
+                            && !link.contains("/sitemap")
+                            && !link.contains("sitemap.")
+                            && !link.contains("/feed/")
+                            && !link.contains("/reel/")
+                            && !link.contains("/amp/")
+                            && link.startsWith("http"); // URLs valides uniquement
                     })
                     .map(item -> SearchResult.builder()
                             .url(item.getLink())
@@ -79,29 +89,6 @@ public class SerpSearchClient {
             log.error("❌ Erreur SerpAPI: {}", e.getMessage());
             return List.of();
         }
-    }
-
-
-    private String buildSmartQuery(String chunk) {
-
-        if (chunk == null || chunk.isBlank()) return "";
-        
-        String[] words = chunk.split("\\s+");
-        
-        // Si le chunk est court (moins de 12 mots) -> recherche exacte entre guillemets
-        if (words.length <= 12) {
-            return "\"" + chunk.trim() + "\"";
-        }
-        
-        // Si le chunk est long -> extraire une phrase clé significative du milieu
-        // On prend 10 mots au milieu pour maximiser les chances de hit sans être trop spécifique
-        int middle = words.length / 2;
-        int start = Math.max(0, middle - 5);
-        int end = Math.min(words.length, middle + 5);
-        
-        String keyPhrase = String.join(" ", Arrays.copyOfRange(words, start, end));
-        
-        return "\"" + keyPhrase + "\"";
     }
 }
 

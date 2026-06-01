@@ -31,7 +31,7 @@ public class Document {
     private boolean validePourComparaison = false;
 
     @ManyToOne(optional = true)
-    @JoinColumn(name = "etudiant_id")
+    @JoinColumn(name = "etudiant_id", nullable = true)
     private Etudiant etudiant;
 
     @JsonIgnore
@@ -53,6 +53,9 @@ public class Document {
     @Column(columnDefinition = "TEXT")
     private String rapportFinal;
 
+    @Column(columnDefinition = "TEXT")
+    private String themeExtrait;
+
     public Long getId() {
         return id;
     }
@@ -63,6 +66,14 @@ public class Document {
 
     public void setTitre(String titre) {
         this.titre = titre;
+    }
+
+    public String getThemeExtrait() {
+        return themeExtrait;
+    }
+
+    public void setThemeExtrait(String themeExtrait) {
+        this.themeExtrait = themeExtrait;
     }
 
     public String getContenuBrut() {

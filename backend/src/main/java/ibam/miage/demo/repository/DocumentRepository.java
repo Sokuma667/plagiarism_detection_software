@@ -20,4 +20,6 @@ public interface DocumentRepository extends JpaRepository<Document, Long> {
     @Query("SELECT d FROM Document d WHERE d.validePourComparaison = true " +
            "AND d.etudiant IS NULL")
     List<Document> findAllDocumentsSeed();
+
+    List<Document> findByValidePourComparaisonTrue();
 }

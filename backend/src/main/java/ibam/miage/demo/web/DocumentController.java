@@ -5,8 +5,10 @@ import ibam.miage.demo.repository.DocumentRepository;
 import ibam.miage.demo.repository.ChefDptRepository;
 import ibam.miage.demo.repository.DirecteurAdjointRepository;
 import ibam.miage.demo.repository.EtudiantRepository;
+import ibam.miage.demo.repository.DepartementRepository;
 import ibam.miage.demo.web.dto.CreateDocumentRequest;
 import ibam.miage.demo.web.dto.DecisionRequest;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -19,21 +21,25 @@ import java.util.List;
 
 @RestController
 @RequestMapping("/api/documents")
+@Slf4j
 public class DocumentController {
 
     private final DocumentRepository documentRepository;
     private final EtudiantRepository etudiantRepository;
     private final ChefDptRepository chefDptRepository;
     private final DirecteurAdjointRepository directeurAdjointRepository;
+    private final DepartementRepository departementRepository;
 
     public DocumentController(DocumentRepository documentRepository,
                               EtudiantRepository etudiantRepository,
                               ChefDptRepository chefDptRepository,
-                              DirecteurAdjointRepository directeurAdjointRepository) {
+                              DirecteurAdjointRepository directeurAdjointRepository,
+                              DepartementRepository departementRepository) {
         this.documentRepository = documentRepository;
         this.etudiantRepository = etudiantRepository;
         this.chefDptRepository = chefDptRepository;
         this.directeurAdjointRepository = directeurAdjointRepository;
+        this.departementRepository = departementRepository;
     }
 
     @PostMapping
@@ -59,6 +65,11 @@ public class DocumentController {
         return documentRepository.findAll();
     }
 
+    @GetMapping("/reference")
+    public List<Document> listerReference() {
+        return documentRepository.findByValidePourComparaisonTrue();
+    }
+
     @GetMapping("/{id}")
     public Document getDocument(@PathVariable Long id) {
         return documentRepository.findById(id)
@@ -70,10 +81,13 @@ public class DocumentController {
         Document document = getDocument(id);
         ChefDpt chef = chefDptRepository.findById(request.validateurId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "chef de departement introuvable"));
-        if (chef.getDepartement() == null || chef.getDepartement().getFilieres() == null
-                || !chef.getDepartement().getFilieres().contains(document.getEtudiant().getFiliere())) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "accès refusé au document hors département");
+        
+        Departement dept = getChefDepartement(chef);
+        if (dept == null || dept.getFilieres() == null || !dept.getFilieres().contains(document.getEtudiant().getFiliere())) {
+            log.error("❌ Accès refusé au document. Chef: {}, Dept found: {}", chef.getId(), (dept != null ? dept.getNomDepartement() : "null"));
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Accès refusé");
         }
+        
         document.setVerificateurChef(chef);
         document.setRapportChef(request.rapport());
         document.setStatut(DocumentStatus.VALIDE_CHEF);
@@ -85,10 +99,12 @@ public class DocumentController {
         Document document = getDocument(id);
         ChefDpt chef = chefDptRepository.findById(request.validateurId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "chef de departement introuvable"));
-        if (chef.getDepartement() == null || chef.getDepartement().getFilieres() == null
-                || !chef.getDepartement().getFilieres().contains(document.getEtudiant().getFiliere())) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "accès refusé au document hors département");
+        Departement dept = getChefDepartement(chef);
+        if (dept == null || dept.getFilieres() == null || !dept.getFilieres().contains(document.getEtudiant().getFiliere())) {
+            log.error("❌ Rejet refusé au document. Chef: {}, Dept found: {}", chef.getId(), (dept != null ? dept.getNomDepartement() : "null"));
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Accès refusé");
         }
+        
         document.setVerificateurChef(chef);
         document.setRapportChef(request.rapport());
         document.setStatut(DocumentStatus.REJETE_CHEF);
@@ -125,20 +141,50 @@ public class DocumentController {
 
     @PostMapping("/{id}/transmettre")
     public Document transmettreEtudiant(@PathVariable Long id, @RequestBody DecisionRequest request) {
-        Document document = getDocument(id);
-        if (document.getStatut() != DocumentStatus.VALIDE_DA && document.getStatut() != DocumentStatus.REJETE_DA) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Le document n'est pas prêt pour transmission.");
+        try {
+            System.out.println(">>> [DEBUG] Tentative transmission Document ID: " + id + " par Chef ID: " + request.validateurId());
+            log.info("📤 Tentative de transmission finale pour le document ID: {} par le validateur: {}", id, request.validateurId());
+            
+            Document document = getDocument(id);
+            if (document.getStatut() != DocumentStatus.VALIDE_DA && document.getStatut() != DocumentStatus.REJETE_DA) {
+                System.out.println(">>> [DEBUG] Statut incorrect: " + document.getStatut());
+                log.warn("⚠️ Échec transmission : statut actuel {} incorrect pour le document {}", document.getStatut(), id);
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Le document n'est pas prêt pour transmission.");
+            }
+            
+            ChefDpt chef = chefDptRepository.findById(request.validateurId())
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "chef de departement introuvable"));
+            
+            Departement dept = getChefDepartement(chef);
+            if (dept == null || dept.getFilieres() == null || !dept.getFilieres().contains(document.getEtudiant().getFiliere())) {
+                String reason = (dept == null) ? "Département introuvable" : "Filière " + document.getEtudiant().getFiliere() + " non gérée par " + dept.getNomDepartement();
+                System.out.println(">>> [DEBUG] Accès refusé: " + reason);
+                log.error("🚫 Transmission refusée: {} pour le chef {} et l'étudiant {}", reason, chef.getId(), document.getEtudiant().getId());
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "accès refusé : " + reason);
+            }
+
+            document.setRapportFinal(request.rapport());
+            if (document.getStatut() == DocumentStatus.VALIDE_DA) {
+                document.setStatut(DocumentStatus.VALIDE_FINAL);
+            } else {
+                document.setStatut(DocumentStatus.REJETE_FINAL);
+            }
+            System.out.println(">>> [DEBUG] Transmission réussie. Nouveau statut: " + document.getStatut());
+            log.info("✅ Transmission réussie pour le document {}. Nouveau statut: {}", id, document.getStatut());
+            return documentRepository.save(document);
+        } catch (Exception ex) {
+            System.out.println(">>> [CRITICAL ERROR] Échec transmission document " + id + ": " + ex.getMessage());
+            ex.printStackTrace();
+            throw ex;
         }
-        ChefDpt chef = chefDptRepository.findById(request.validateurId())
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "chef de departement introuvable"));
-        
-        document.setRapportFinal(request.rapport());
-        if (document.getStatut() == DocumentStatus.VALIDE_DA) {
-            document.setStatut(DocumentStatus.VALIDE_FINAL);
-        } else {
-            document.setStatut(DocumentStatus.REJETE_FINAL);
+    }
+
+    private Departement getChefDepartement(ChefDpt chef) {
+        if (chef.getDepartement() != null) {
+            return chef.getDepartement();
         }
-        return documentRepository.save(document);
+        // Fallback robust
+        return departementRepository.findByChefDptId(chef.getId()).orElse(null);
     }
 
     private String calculeEmpreinte(String contenu) {

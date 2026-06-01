@@ -8,13 +8,16 @@ import ibam.miage.demo.repository.DocumentRepository;
 import ibam.miage.demo.repository.ThemeRepository;
 import ibam.miage.demo.web.dto.AiDetectionResult;
 import ibam.miage.demo.web.dto.PlagiarismResult;
+import ibam.miage.demo.web.dto.PlagiarismSource;
 import ibam.miage.demo.repository.VerificationRepository;
+import ibam.miage.demo.domain.Rapport;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -64,10 +67,12 @@ public class VerificationService {
         try {
             updateProgress(verification, 5, "Initialisation de l'analyse...");
 
-            if (verification.getTypeAnalyse() == VerificationType.DOCUMENT && verification.getDocument() != null) {
+            if (verification.getContenuBrut() != null && !verification.getContenuBrut().isBlank()) {
+                contenu = verification.getContenuBrut();
+            } else if (verification.getTypeAnalyse() == VerificationType.DOCUMENT && verification.getDocument() != null) {
                 contenu = verification.getDocument().getContenuBrut();
             } else if (verification.getTypeAnalyse() == VerificationType.THEME && verification.getTheme() != null) {
-                return; 
+                contenu = verification.getTheme().getIntitule();
             }
 
             if (contenu == null || contenu.isBlank()) {
@@ -76,28 +81,39 @@ public class VerificationService {
             }
 
             final String finalContenu = contenu;
+            final boolean isTheme = verification.getTypeAnalyse() == VerificationType.THEME;
 
             // 1. Analyse locale
             updateProgress(verification, 10, "Lancement de l'analyse locale...");
             CompletableFuture<PlagiarismResult> localFuture = CompletableFuture.supplyAsync(() -> {
-                Long docId = (verification.getDocument() != null) ? verification.getDocument().getId() : null;
-                return localPlagiarismService.check(finalContenu, docId);
+                if (isTheme) {
+                    return localPlagiarismService.checkTheme(finalContenu);
+                } else {
+                    Long docId = (verification.getDocument() != null) ? verification.getDocument().getId() : null;
+                    return localPlagiarismService.check(finalContenu, docId);
+                }
             });
 
-            // 2. Analyse IA
-            updateProgress(verification, 20, "Lancement de l'analyse IA (ChatGPT Detector)...");
-            CompletableFuture<AiDetectionResult> aiFuture = CompletableFuture.supplyAsync(() -> 
-                    aiDetectionService.detect(finalContenu));
+            // 2. Analyse IA (Seulement pour les documents)
+            CompletableFuture<AiDetectionResult> aiFuture;
+            if (!isTheme) {
+                updateProgress(verification, 20, "Lancement de l'analyse IA (ChatGPT Detector)...");
+                aiFuture = CompletableFuture.supplyAsync(() -> 
+                        aiDetectionService.detect(finalContenu));
+            } else {
+                aiFuture = CompletableFuture.completedFuture(
+                        AiDetectionResult.builder().confidence(0.0).verdict("N/A").build());
+            }
 
             // 3. Analyse Internet
             updateProgress(verification, 30, "Lancement de l'analyse Internet (ceci peut prendre du temps)...");
             CompletableFuture<PlagiarismResult> internetFuture = CompletableFuture.supplyAsync(() -> 
                     internetPlagiarismService.check(finalContenu, (perc, msg) -> updateProgress(verification, perc, msg)));
 
-            // Attendre les résultats — timeout 2 minutes max
+            // Attendre les résultats — timeout 90 secondes max
             try {
                 CompletableFuture.allOf(localFuture, aiFuture, internetFuture)
-                    .get(120, TimeUnit.SECONDS);
+                    .get(90, TimeUnit.SECONDS);
             } catch (TimeoutException ex) {
                 log.warn("⏱️ Timeout analyse — récupération des résultats partiels");
             }
@@ -111,7 +127,7 @@ public class VerificationService {
 
             AiDetectionResult aiResult = aiFuture.isDone()
                 ? aiFuture.get()
-                : AiDetectionResult.builder().confidence(0.5).verdict("INCONNU").perplexityScore(0.0).burstinessScore(0.0).build();
+                : AiDetectionResult.builder().confidence(0.0).verdict("N/A").perplexityScore(0.0).burstinessScore(0.0).build();
             verification.setScorePlagiatIA(aiResult.getConfidence() * 100);
 
             PlagiarismResult internetResult = internetFuture.isDone()
@@ -119,10 +135,17 @@ public class VerificationService {
                 : PlagiarismResult.builder().plagiarismPercentage(0.0).sources(List.of()).chunksAnalyzed(0).chunksMatched(0).build();
             verification.setScorePlagiatInternet(internetResult.getPlagiarismPercentage());
 
-            if (verification.getRapport() != null) {
-                String sourcesJson = objectMapper.writeValueAsString(internetResult.getSources());
-                verification.getRapport().setListesSources(sourcesJson);
+            // Fusion de toutes les sources (locales + internet)
+            List<PlagiarismSource> allSources = new ArrayList<>();
+            if (localResult.getSources() != null) allSources.addAll(localResult.getSources());
+            if (internetResult.getSources() != null) allSources.addAll(internetResult.getSources());
+
+            if (verification.getRapport() == null) {
+                Rapport rapport = new Rapport();
+                rapport.setVerification(verification);
+                verification.setRapport(rapport);
             }
+            verification.getRapport().setListesSources(objectMapper.writeValueAsString(allSources));
 
             verification.setStatutAnalyse("COMPLETED");
             verification.setProgression(100);

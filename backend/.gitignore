@@ -38,3 +38,23 @@ backend/backend.log
 backend/backend.pid
 backend/maven.log
 backend/logins.md
+backend/clean_db.sql
+backend/delete_all_from_plagiat.sql
+backend/logins.md
+backend/src/main/resources/application.properties
+
+# Python
+venv/
+__pycache__/
+
+# Spring Boot
+target/
+
+# IntelliJ
+.idea/
+*.iml
+
+# Logs
+*.log
+
+python-service/venv

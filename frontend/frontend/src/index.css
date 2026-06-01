@@ -5,12 +5,12 @@
   --sidebar-bg: #1a1b1f;
   --sidebar-text: #e1e3e8;
   --card-bg: rgba(255, 255, 255, 0.85);
-  --primary: #3b82f6;
-  --primary-hover: #2563eb;
+  --primary: #2c3e50;
+  --primary-hover: #1a252f;
   --secondary: #64748b;
-  --danger: #ef4444;
-  --success: #10b981;
-  --text-main: #111827;
+  --danger: #e11d48;
+  --success: #059669;
+  --text-main: #0f172a;
   --text-muted: #6b7280;
   --border: rgba(200, 200, 200, 0.3);
   --shadow-sm: 0 4px 6px -1px rgba(0, 0, 0, 0.05);
@@ -47,7 +47,7 @@ body {
 
 .auth-hero {
   flex: 1;
-  background: linear-gradient(145deg, #1e3a8a, #3b82f6);
+  background: linear-gradient(145deg, #1e293b, #334155);
   color: white;
   padding: 4rem;
   display: flex;
@@ -326,6 +326,30 @@ input:not([type="file"]):focus, select:focus {
   background: var(--secondary);
   cursor: not-allowed;
   transform: none;
+}
+
+.btn-outline {
+  width: 100%;
+  padding: 12px;
+  background: transparent;
+  color: var(--text-muted);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: var(--radius-sm);
+  font-size: 1rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.btn-outline:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-main);
+  border-color: rgba(255, 255, 255, 0.4);
+  transform: translateY(-1px);
 }
 
 .btn-link {

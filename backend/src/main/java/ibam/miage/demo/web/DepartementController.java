@@ -45,6 +45,7 @@ public class DepartementController {
             ChefDpt chef = chefDptRepository.findById(request.chefDptId())
                     .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "chef introuvable"));
             departement.setChefDpt(chef);
+            chef.setDepartement(departement); // Maintenance de la relation bidirectionnelle
         }
         return departementRepository.save(departement);
     }
@@ -64,6 +65,7 @@ public class DepartementController {
         ChefDpt chef = chefDptRepository.findById(request.chefDptId())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "chef introuvable"));
         departement.setChefDpt(chef);
+        chef.setDepartement(departement); // Maintenance de la relation bidirectionnelle
         return departementRepository.save(departement);
     }
 }

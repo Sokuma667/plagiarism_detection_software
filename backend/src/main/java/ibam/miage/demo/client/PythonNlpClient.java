@@ -41,7 +41,7 @@ public class PythonNlpClient {
                     .bodyValue(body)
                     .retrieve()
                     .bodyToMono(new ParameterizedTypeReference<Map<String, Object>>() {})
-                    .timeout(Duration.ofSeconds(60))
+                    .timeout(Duration.ofSeconds(35))
                     .block();
 
             if (response != null && response.containsKey("confidence")) {
@@ -50,7 +50,7 @@ public class PythonNlpClient {
         } catch (Exception e) {
             log.error("Erreur Python service classifier: {}", e.getMessage());
         }
-        return 0.5;
+        return null;
     }
 
     /**
