@@ -125,63 +125,37 @@ async def detect_ai(request: AIDetectionRequest):
                 "details": {}
             }
 
-        # Pour les longs textes, on analyse 3 segments : Début, Milieu, Fin
-        # et on prend le score maximum ou la moyenne pondérée.
+        # On analyse uniquement le début du texte (max 400 mots) pour éviter les timeouts
         words = text.split()
-        segments = []
-        
-        # Segment 1: Début
-        segments.append(" ".join(words[:400]))
-        
-        # Segment 2: Milieu (si assez long)
-        if len(words) > 800:
-            mid = len(words) // 2
-            segments.append(" ".join(words[mid-200 : mid+200]))
-        
-        # Segment 3: Fin (si assez long)
-        if len(words) > 1200:
-            segments.append(" ".join(words[-400:]))
+        segment = " ".join(words[:400])
 
-        results_list = []
-        
-        for segment in segments:
-            # 1. Classifier Score
-            res = classifier(segment, truncation=True, max_length=512)[0]
-            c_score = res['score'] if res['label'] == 'LABEL_1' else 1.0 - res['score']
-            
-            # 2. Perplexity
-            perp = compute_perplexity(segment)
-            perp_score = max(0, min(1, (100 - perp) / 80)) if perp < 100 else 0
-            
-            # 3. Burstiness
-            burst = compute_burstiness(segment)
-            
-            # 4. Linguistic
-            ling = analyze_linguistics(segment)
-            
-            score = (c_score * 0.50 + perp_score * 0.25 + (1.0 - burst) * 0.15 + ling * 0.10)
-            results_list.append({
-                "score": score,
-                "classifier": c_score,
-                "perplexity": perp,
-                "burstiness": burst,
-                "linguistic": ling
-            })
+        # 1. Classifier Score (RoBERTa)
+        res = classifier(segment, truncation=True, max_length=512)[0]
+        c_score = res['score'] if res['label'] == 'LABEL_1' else 1.0 - res['score']
 
-        # On prend le score le plus élevé trouvé parmi les segments
-        best_analysis = max(results_list, key=lambda x: x['score'])
-        final_score = float(best_analysis['score'])
+        # 2. Perplexity GPT-2
+        perp = compute_perplexity(segment)
+        perp_score = max(0, min(1, (100 - perp) / 80)) if perp < 100 else 0
+
+        # 3. Burstiness
+        burst = compute_burstiness(segment)
+
+        # 4. Linguistic
+        ling = analyze_linguistics(segment)
+
+        score = (c_score * 0.50 + perp_score * 0.25 + (1.0 - burst) * 0.15 + ling * 0.10)
+        final_score = float(score)
 
         return {
             "is_ai": bool(final_score > 0.70),
             "confidence": final_score,
             "verdict": "AI" if final_score > 0.70 else "HUMAN",
             "details": {
-                "classifier": float(best_analysis['classifier']),
-                "perplexity": float(best_analysis['perplexity']),
-                "burstiness": float(best_analysis['burstiness']),
-                "linguistic": float(best_analysis['linguistic']),
-                "segments_analyzed": len(segments)
+                "classifier": float(c_score),
+                "perplexity": float(perp),
+                "burstiness": float(burst),
+                "linguistic": float(ling),
+                "segments_analyzed": 1
             }
         }
     except Exception as e:
